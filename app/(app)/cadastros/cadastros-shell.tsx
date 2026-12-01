@@ -70,7 +70,7 @@ export function CadastrosShell({
           <ListaContatos tipo="FORNECEDOR" contatos={fornecedores} />
         </TabsContent>
         <TabsContent value="cotacoes-fornecedores" className="flex-1 overflow-hidden">
-          <ListaCotacoesFornecedores cotacoes={cotacoesFornecedores} />
+          <ListaCotacoesFornecedores cotacoes={cotacoesFornecedores} fornecedoresCadastrados={fornecedores.map((f) => f.nome)} />
         </TabsContent>
         <TabsContent value="produtos" className="flex-1 overflow-hidden">
           <ProdutosShell produtos={produtosAtuais} categoriasFixas={categoriasFixas} />

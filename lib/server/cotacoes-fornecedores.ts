@@ -19,6 +19,7 @@ import {
   precoDoItem,
   tituloDaCotacao,
   validadeDaCotacao,
+  validarCotacaoManual,
   type ExtracaoCotacao,
   type ItemCotacao,
   type ItemExtraido,
@@ -448,6 +449,53 @@ export async function apagarCotacaoPeloBotao(cotacaoId: string, identificador: s
   if (!c) return { mensagem: "Essa cotação já tinha sido apagada.", cotacaoId: null };
   if (c.telefoneOrigem !== identificador) return null;
   return apagarCotacaoDaConversa(identificador, c.numero);
+}
+
+/**
+ * Cadastro e edição na tela (Cadastros → Cotações de fornecedores), já
+ * validados por validarCotacaoManual. O fornecedor entra no cadastro como
+ * pelo agente. Editar troca os itens e mantém os arquivos.
+ */
+export async function salvarCotacaoFornecedorManual(input: {
+  id?: string | null;
+  dados: Exclude<ReturnType<typeof validarCotacaoManual>, { erro: string }>["dados"];
+  usuarioId: string;
+}): Promise<{ id: string; numero: number }> {
+  const d = input.dados;
+  const cabecalho = {
+    fornecedorNome: d.fornecedorNome,
+    data: dataDaDespesa(d.data),
+    validade: d.validade ? dataDaDespesa(d.validade) : null,
+    frete: d.frete,
+    prazoEntrega: d.prazoEntrega,
+    pagamento: d.pagamento,
+    impostos: d.impostos,
+    observacoes: d.observacoes,
+    totalCentavos: d.totalCentavos,
+  };
+  const itens = d.itens.map((i, ordem) => ({ ...i, ordem }));
+
+  const atual = input.id ? await prisma.cotacaoFornecedor.findUnique({ where: { id: input.id }, select: { id: true, titulo: true, fornecedorNome: true, fornecedorId: true } }) : null;
+  if (input.id && !atual) throw new Error("Essa cotação não existe mais.");
+  const trocouFornecedor = !atual || !mesmoFornecedor(atual.fornecedorNome, d.fornecedorNome);
+  const fornecedor = trocouFornecedor ? await vincularFornecedor({ nome: d.fornecedorNome }) : null;
+  const titulo = d.titulo ?? (atual && !trocouFornecedor ? atual.titulo : tituloDaCotacao(d.fornecedorNome, null, d.itens, d.data));
+
+  if (atual) {
+    await prisma.$transaction([
+      prisma.cotacaoFornecedorItem.deleteMany({ where: { cotacaoId: atual.id } }),
+      prisma.cotacaoFornecedor.update({
+        where: { id: atual.id },
+        data: { ...cabecalho, titulo, ...(trocouFornecedor ? { fornecedorId: fornecedor?.id ?? null } : {}), itens: { create: itens } },
+      }),
+    ]);
+    const salva = await prisma.cotacaoFornecedor.findUniqueOrThrow({ where: { id: atual.id }, select: { id: true, numero: true } });
+    return salva;
+  }
+  return prisma.cotacaoFornecedor.create({
+    data: { ...cabecalho, titulo, fornecedorId: fornecedor?.id ?? null, origem: "MANUAL", registradaPorId: input.usuarioId, itens: { create: itens } },
+    select: { id: true, numero: true },
+  });
 }
 
 export function excluirCotacaoFornecedor(id: string) {

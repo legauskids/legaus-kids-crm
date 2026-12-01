@@ -15,6 +15,8 @@ import {
   precoDoItem,
   tituloDaCotacao,
   validadeDaCotacao,
+  validarCotacaoManual,
+  type CotacaoManual,
 } from "./cotacao-fornecedor";
 
 const hoje = "2026-11-24";
@@ -77,6 +79,45 @@ describe("itens, título e fornecedor", () => {
     expect(mesmoFornecedor("Piso Facil Ltda", "Super Piso Fácil")).toBe(false);
     expect(mesmoFornecedor("PISO FACIL LTDA", "Piso Fácil")).toBe(true);
     expect(mesmoFornecedor("Madeireira", "Madeireira Pinheiro")).toBe(false);
+  });
+});
+
+describe("cadastro na tela (base de preços, 01/12/2026)", () => {
+  const base: CotacaoManual = {
+    titulo: null,
+    fornecedorNome: " Borrachas Sul ",
+    data: "2026-12-01",
+    validade: null,
+    frete: "",
+    prazoEntrega: null,
+    pagamento: null,
+    impostos: null,
+    observacoes: null,
+    totalCentavos: null,
+    itens: [
+      { descricao: "Piso emborrachado 15mm", unidade: "m²", quantidade: 10, precoUnitarioCentavos: 8990 },
+      { descricao: "  ", unidade: null, quantidade: null, precoUnitarioCentavos: null },
+      { descricao: "Cola PU", unidade: "un", quantidade: null, precoUnitarioCentavos: 15000 },
+    ],
+  };
+  it("linha em branco fica de fora; total do item = quantidade × preço", () => {
+    const r = validarCotacaoManual(base);
+    if ("erro" in r) throw new Error(r.erro);
+    expect(r.dados.fornecedorNome).toBe("Borrachas Sul");
+    expect(r.dados.frete).toBeNull();
+    expect(r.dados.itens.map((i) => [i.descricao, i.totalCentavos])).toEqual([["Piso emborrachado 15mm", 89900], ["Cola PU", null]]);
+  });
+  it("o que falta vira erro", () => {
+    expect(validarCotacaoManual({ ...base, fornecedorNome: " " })).toEqual({ erro: "Informe o fornecedor." });
+    expect(validarCotacaoManual({ ...base, data: "2026-02-30" })).toEqual({ erro: "Data da cotação inválida." });
+    expect(validarCotacaoManual({ ...base, validade: "2026-11-30" })).toEqual({ erro: "A validade tem que ser a data da cotação ou depois." });
+    expect(validarCotacaoManual({ ...base, itens: [{ descricao: "", unidade: null, quantidade: null, precoUnitarioCentavos: 100 }] })).toEqual({ erro: "Item 1: falta a descrição." });
+    expect(validarCotacaoManual({ ...base, itens: [{ descricao: "Cola", unidade: null, quantidade: 2, precoUnitarioCentavos: null }] })).toEqual({ erro: "Item 1 (Cola): falta o preço." });
+    expect(validarCotacaoManual({ ...base, itens: [] })).toEqual({ erro: "Coloque pelo menos um produto com preço." });
+  });
+  it("item lido do documento só com o total continua valendo", () => {
+    const r = validarCotacaoManual({ ...base, itens: [{ descricao: "Cama elástica", unidade: null, quantidade: null, precoUnitarioCentavos: null, totalCentavos: 1500000 }] });
+    expect("dados" in r && r.dados.itens[0].totalCentavos).toBe(1500000);
   });
 });
 

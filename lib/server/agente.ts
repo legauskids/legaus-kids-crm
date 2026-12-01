@@ -50,7 +50,9 @@ import { buscarConversasAtendimento, conversaDoAtendimento } from "@/lib/server/
 import { adicionarFoto, criarPostagem, gerarLegendaDaPostagem, imagemDaArte, montarArtesDaPostagem } from "@/lib/server/marketing";
 import { conversarSobrePost } from "@/lib/server/marketing-agente";
 import type { ConteudoPostagem } from "@/lib/utils/postagem-arte";
-import { calcularCotacao, type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
+import { type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
+import { totaisDaCotacao } from "@/lib/utils/cotacao-agente";
+import { ajustarCotacaoDoAgente, criarCotacaoDoAgente, resumoCotacaoDoAgente, type ItemPedido } from "@/lib/server/cotacoes-agente";
 import { buscarCotacaoPorId } from "@/lib/server/cotacoes";
 import { listarContratos, criarContratoDeOrcamentoAntigo } from "@/lib/server/contratos";
 import { reaisParaCentavos, centavosParaReais } from "@/lib/utils/money";
@@ -299,6 +301,34 @@ const PROPRIEDADES_COTACAO = {
   itens: { type: "array", description: "Todos os itens cotados, na ordem do documento.", items: { type: "object", properties: PROPRIEDADES_ITEM_COTACAO, required: ["descricao"] } },
 };
 
+// Cotação da calculadora montada pelo agente com a base de preços (pedido de 2026-12-01).
+const PROPRIEDADES_ITEM_PEDIDO = {
+  descricao: { type: "string", description: "Produto com a medida: 'piso emborrachado 15mm', 'escorregador duplo'." },
+  quantidade: { type: "number" },
+  unidade: { type: "string", description: "m², un, m, kg… da quantidade pedida." },
+  termosBusca: { type: "array", items: { type: "string" }, description: "1 a 3 outros jeitos de escrever o produto, pra achar na base." },
+  custoUnitario: { type: "number", description: "Custo unitário em reais — SÓ se a pessoa disse." },
+  fornecedor: { type: "string", description: "Só se pediram o preço de um fornecedor." },
+};
+
+function itensPedidosDosArgs(v: unknown): ItemPedido[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((i) => {
+    const x = (i ?? {}) as Record<string, unknown>;
+    if (typeof x.descricao !== "string") return [];
+    return [
+      {
+        descricao: x.descricao,
+        quantidade: numeroDoModelo(x.quantidade),
+        unidade: typeof x.unidade === "string" ? x.unidade : null,
+        custoUnitario: numeroDoModelo(x.custoUnitario),
+        termosBusca: Array.isArray(x.termosBusca) ? x.termosBusca.filter((t): t is string => typeof t === "string") : null,
+        fornecedor: typeof x.fornecedor === "string" ? x.fornecedor : null,
+      },
+    ];
+  });
+}
+
 /** Foto, PDF ou arquivo desta mensagem, pra guardar com a cotação (a foto não sobra pra virar foto de produto). */
 function anexosDaMensagem(ctx: CtxFerramenta): AnexoCotacao[] {
   const anexos: AnexoCotacao[] = [];
@@ -472,6 +502,24 @@ async function validarDestinoDaMensagem(args: ArgsFerramenta, ctx: CtxFerramenta
   }
   if (!args.telefone) return "Informe o telefone, ou paraMim:true se for pro WhatsApp de quem está pedindo.";
   return validarTelefoneInformado(args, ctx);
+}
+
+/**
+ * "Manda o resumo no meu WhatsApp" pedido pelo Telegram ou pelo CRM: o texto
+ * vai também pro WhatsApp de quem pediu (no WhatsApp a resposta já chega lá).
+ * É a pessoa mandando pra ela mesma — não pede confirmação.
+ */
+async function tambemNoMeuWhatsapp(ctx: CtxFerramenta, mensagem: string): Promise<string> {
+  if (canalDoIdentificador(ctx.identificador ?? "") === "whatsapp") return mensagem;
+  const meu = await meuWhatsapp(ctx);
+  if (!meu) return `${mensagem}
+
+⚠️ Não mandei no WhatsApp: o seu número não está gravado no seu usuário do CRM.`;
+  const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: meu });
+  await registrarMensagem({ conversaId: conversa.id, texto: mensagem, direcao: "SAIDA", origem: "SISTEMA" });
+  return `${mensagem}
+
+📲 Mandei também no seu WhatsApp, ${telefoneLegivel(meu)}.`;
 }
 
 /** Destino de uma mensagem de texto: o telefone informado ou, com paraMim, o WhatsApp de quem pediu. */
@@ -2050,7 +2098,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "buscar_cotacoes",
     description:
-      "Busca cotações de custo/margem (aba Cotações em Cadastros — calculadora interna de preço por categoria: Playground, Kidplay, Brinquedos, Outros) por título. Deixe termo vazio pra listar as mais recentes. Use antes de responder perguntas sobre preço/margem de uma cotação específica.",
+      "Lista cotações de custo/margem (aba Cotações em Cadastros — calculadora interna de preço por categoria: Playground, Kidplay, Brinquedos, Outros) por título. Deixe termo vazio pra listar as mais recentes. Pro resumo de UMA cotação (itens, custo, venda, lucro), use resumo_cotacao.",
     input_schema: {
       type: "object",
       properties: { termo: { type: "string", description: "Título da cotação, opcional" } },
@@ -2063,27 +2111,118 @@ const FERRAMENTAS: Ferramenta[] = [
         resumos.map(async (r) => {
           const cotacao = await buscarCotacaoPorId(r.id);
           if (!cotacao) return { id: r.id, numero: r.numero, titulo: r.titulo, tipo: r.tipo };
-          const resultado = calcularCotacao({
-            itens: cotacao.itens.map((i) => ({ quantidade: i.quantidade, custoUnitarioCentavos: i.custoUnitarioCentavos })),
-            maoDeObra: cotacao.maoDeObra as unknown as MaoDeObraItem[],
-            markup: cotacao.markup,
-            adicionalCentavos: cotacao.adicionalCentavos,
-            instalacaoPercentual: cotacao.instalacaoPercentual,
-            freteKm: cotacao.freteKm,
-            fretePrecoPorKmCentavos: cotacao.fretePrecoPorKmCentavos,
-            impostoCentavos: cotacao.impostoCentavos,
-          });
+          // Outros calcula item por item (cada linha com o seu markup) — antes de 01/12 saía pelo resumo único e dava errado.
+          const totais = totaisDaCotacao({ ...cotacao, maoDeObra: cotacao.maoDeObra as unknown as MaoDeObraItem[] });
           return {
             id: r.id,
             numero: r.numero,
             titulo: r.titulo,
             tipo: r.tipo,
             quantidade_itens: cotacao.itens.length,
-            total_cobrado: centavosParaReais(resultado.totalCentavos),
-            resultado: centavosParaReais(resultado.resultadoCentavos),
+            total_cobrado: centavosParaReais(totais.vendaCentavos),
+            resultado: centavosParaReais(totais.lucroCentavos),
           };
         }),
       );
+    },
+  },
+  {
+    name: "criar_cotacao",
+    description:
+      "Monta uma COTAÇÃO DE CUSTO/MARGEM na calculadora (Cadastros → Cotações, modo por item) com o custo de cada item tirado da BASE DE PREÇOS — os produtos e preços das cotações de fornecedores. Use quando pedirem \"faz/cria/monta uma cotação de…\", \"quanto custa pra gente fazer…\" com produtos e quantidades — pode ter vários itens diferentes. Cada item: descricao com a medida (\"piso emborrachado 15mm\", \"grama sintética 20mm\"), quantidade e unidade; em termosBusca, 1 a 3 outros jeitos de escrever o produto pra achar na base; custoUnitario SÓ se a pessoa disse o valor; fornecedor só se pediram o preço de um fornecedor. Nunca invente preço: o que não estiver na base fica sem preço e a resposta já pede o valor. É salva direto (cálculo interno, não vai pro cliente) e a resposta é o resumo pronto. enviarNoMeuWhatsapp:true quando pedirem o resumo no WhatsApp (estando no Telegram ou no CRM). Não é orçamento pro cliente (criar_orcamento) nem cotação de fornecedor (registrar_cotacao_fornecedor).",
+    input_schema: {
+      type: "object",
+      properties: {
+        titulo: { type: "string", description: "Nome curto: obra/cliente e o que é (ex.: Playground Escola Arco-Íris)" },
+        itens: { type: "array", items: { type: "object", properties: PROPRIEDADES_ITEM_PEDIDO, required: ["descricao"] } },
+        markup: { type: "number", description: "Multiplicador do preço de venda; padrão 1,9" },
+        impostoPercentual: { type: "number", description: "Imposto sobre a venda em %; padrão 7" },
+        enviarNoMeuWhatsapp: { type: "boolean" },
+      },
+      required: ["titulo", "itens"],
+    },
+    respostaDireta: true,
+    async executar(args, ctx) {
+      const r = await criarCotacaoDoAgente({
+        titulo: typeof args.titulo === "string" ? args.titulo : "",
+        itens: itensPedidosDosArgs(args.itens),
+        markup: typeof args.markup === "number" ? args.markup : null,
+        impostoPercentual: typeof args.impostoPercentual === "number" ? args.impostoPercentual : null,
+        usuarioId: ctx.usuarioId,
+      });
+      return { mensagem: args.enviarNoMeuWhatsapp && r.cotacaoId ? await tambemNoMeuWhatsapp(ctx, r.mensagem) : r.mensagem };
+    },
+  },
+  {
+    name: "ajustar_cotacao",
+    description:
+      "Muda uma cotação da calculadora montada pelo agente e devolve o resumo atualizado: o custo de um item que estava sem preço (\"o item 2 custa 45 o m²\", \"a grama é 38\"), quantidade, trocar o produto (o preço volta a sair da base), tirar item, incluir itens novos (como em criar_cotacao), markup ou imposto de todos os itens, título. Os itens são pelo número do resumo. Sem numero, mexe na última cotação de quem pede (até 1 dia). Se disserem de qual fornecedor é o valor informado, registre também na base com registrar_cotacao_fornecedor.",
+    input_schema: {
+      type: "object",
+      properties: {
+        numero: { type: "integer", description: "Nº da cotação; sem ele, a última de quem pede" },
+        itens: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              item: { type: "integer", description: "Nº do item no resumo" },
+              custoUnitario: { type: "number", description: "Custo unitário em reais" },
+              quantidade: { type: "number" },
+              descricao: { type: "string", description: "Outro produto no lugar" },
+              remover: { type: "boolean" },
+            },
+            required: ["item"],
+          },
+        },
+        adicionarItens: { type: "array", items: { type: "object", properties: PROPRIEDADES_ITEM_PEDIDO, required: ["descricao"] } },
+        markup: { type: "number" },
+        impostoPercentual: { type: "number" },
+        titulo: { type: "string" },
+        enviarNoMeuWhatsapp: { type: "boolean" },
+      },
+    },
+    respostaDireta: true,
+    async executar(args, ctx) {
+      const mudancas = Array.isArray(args.itens)
+        ? args.itens.flatMap((m: unknown) => {
+            const x = (m ?? {}) as Record<string, unknown>;
+            if (typeof x.item !== "number") return [];
+            return [{ item: x.item, custoUnitario: numeroDoModelo(x.custoUnitario), quantidade: numeroDoModelo(x.quantidade), descricao: typeof x.descricao === "string" ? x.descricao : null, remover: x.remover === true }];
+          })
+        : [];
+      const r = await ajustarCotacaoDoAgente({
+        usuarioId: ctx.usuarioId,
+        numero: typeof args.numero === "number" ? args.numero : null,
+        itens: mudancas,
+        adicionarItens: itensPedidosDosArgs(args.adicionarItens),
+        markup: numeroDoModelo(args.markup),
+        impostoPercentual: numeroDoModelo(args.impostoPercentual),
+        titulo: typeof args.titulo === "string" ? args.titulo : null,
+      });
+      return { mensagem: args.enviarNoMeuWhatsapp && r.cotacaoId ? await tambemNoMeuWhatsapp(ctx, r.mensagem) : r.mensagem };
+    },
+  },
+  {
+    name: "resumo_cotacao",
+    description:
+      "Resumo pronto de uma cotação da calculadora (qualquer tipo): itens com custo e de qual fornecedor veio, preço de venda, imposto, lucro e o que falta preço. Pelo número, pelo nome (termo) ou, sem nada, a última de quem pede. enviarNoMeuWhatsapp:true pra mandar também no WhatsApp de quem pede (\"manda o resumo da cotação 12 no meu WhatsApp\").",
+    input_schema: {
+      type: "object",
+      properties: {
+        numero: { type: "integer" },
+        termo: { type: "string", description: "Parte do nome da cotação" },
+        enviarNoMeuWhatsapp: { type: "boolean" },
+      },
+    },
+    respostaDireta: true,
+    async executar(args, ctx) {
+      const r = await resumoCotacaoDoAgente({
+        usuarioId: ctx.usuarioId,
+        numero: typeof args.numero === "number" ? args.numero : null,
+        termo: typeof args.termo === "string" ? args.termo : null,
+      });
+      return { mensagem: args.enviarNoMeuWhatsapp && r.cotacaoId ? await tambemNoMeuWhatsapp(ctx, r.mensagem) : r.mensagem };
     },
   },
   {
@@ -2760,7 +2899,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "registrar_cotacao_fornecedor",
     description:
-      "Salva uma COTAÇÃO DE FORNECEDOR — orçamento, cotação, proposta comercial ou tabela de preços que um fornecedor mandou pra Legaus COMPRAR (foto, print ou PDF), ou ditada ('cotei com a X o piso 15mm a 89 o m²'). Uma chamada por documento: dois PDFs são duas cotações, mesmo do mesmo fornecedor. Todos os itens e preços exatamente como vieram (não some IPI nem frete, não calcule nada). Salva direto, sem pedir confirmação, cadastra o fornecedor se for novo, e a resposta da ferramenta vai direto pro usuário. Use só o documento DESTA mensagem ou o que foi ditado: se pedirem pra salvar um arquivo que não veio nesta mensagem, não chame — peça pra mandar o arquivo de novo.",
+      "Salva uma COTAÇÃO DE FORNECEDOR — orçamento, cotação, proposta comercial ou tabela de preços que um fornecedor mandou pra Legaus COMPRAR (foto, print ou PDF), ou ditada ('cotei com a X o piso 15mm a 89 o m²', 'cadastra na base o produto Y do fornecedor Z a R$ 120'). É a BASE DE PREÇOS que criar_cotacao usa. Uma chamada por documento: dois PDFs são duas cotações, mesmo do mesmo fornecedor. Todos os itens e preços exatamente como vieram (não some IPI nem frete, não calcule nada). Salva direto, sem pedir confirmação, cadastra o fornecedor se for novo, e a resposta da ferramenta vai direto pro usuário. Use só o documento DESTA mensagem ou o que foi ditado: se pedirem pra salvar um arquivo que não veio nesta mensagem, não chame — peça pra mandar o arquivo de novo.",
     input_schema: {
       type: "object",
       properties: {
@@ -2887,7 +3026,7 @@ Regras:
 - Se vier um ORÇAMENTO ANTIGO anexado (PDF ou foto) pedindo pra "virar contrato"/"transformar em contrato" — um orçamento de venda que nunca entrou no CRM —, use gerar_contrato_de_orcamento_antigo. Ela cria o negócio E o contrato de uma vez. Pergunte qual empresa emitiu (Legaus Kids ou Idezza) se não estiver claro no pedido ou no documento.
 - Contrato pode ser emitido em nome da Legaus Kids OU da Idezza — duas pessoas jurídicas diferentes que a Legaus Kids usa pra vender. Sempre que for gerar/mencionar um contrato novo (inclusive gerar_contrato_de_orcamento_antigo), confirme qual das duas antes, não assuma Legaus por padrão sem perguntar quando não estiver óbvio pelo contexto.
 - Quando vier uma imagem anexada (foto de produto, print, etc.), você consegue ver ela de verdade. Se o pedido for pra salvar/anexar/trocar a foto de um produto do catálogo ("anexa essa foto no produto X", "troca a imagem desse produto"), use anexar_foto_produto. A foto NÃO precisa vir na mesma mensagem: a ferramenta usa a foto desta mensagem ou, se não tiver, a mais recente da conversa (até 30 min) — então nunca diga que a foto "veio em outra mensagem" nem peça pra reenviar sem antes chamar a ferramenta; só peça a foto se a ferramenta disser que não tem nenhuma. Se ela responder precisaEscolherFoto, pergunte qual das fotos (a última ou a penúltima, com o horário). Trocar a foto de um produto que já tem foto pede confirmação sozinho; pra voltar a foto anterior ("desfaz", "essa foto era de outro produto") use desfazer_foto_produto.
-- Cadastro de produto (pedido do Marcos): quando a mensagem trouxer a descrição de um produto — nome na primeira linha, itens e/ou preço — com ou sem foto, e nenhum outro pedido, é cadastro de produto novo. Chame criar_produto DIRETO, sem perguntar se é cadastro ou orçamento e sem pedir confirmação do nome, com o nome EXATAMENTE como veio (não invente, não encurte, não acrescente "Premium"/"Standard"), os itens na descrição e o preço; categoria pelo tipo (playground → Playground). Logo depois, se houver foto (nesta mensagem ou numa das anteriores), chame anexar_foto_produto com o id criado. Se criar_produto responder jaExiste, não crie de novo: avise e pergunte se é pra atualizar o existente. Uma descrição de produto nova nunca é comentário sobre um card ou produto anterior.
+- Cadastro de produto (pedido do Marcos): quando a mensagem trouxer a descrição de um produto — nome na primeira linha, itens e/ou preço — com ou sem foto, e nenhum outro pedido, é cadastro de produto novo (se disser de qual FORNECEDOR é ou que é preço de custo, é a base de preços: registrar_cotacao_fornecedor). Chame criar_produto DIRETO, sem perguntar se é cadastro ou orçamento e sem pedir confirmação do nome, com o nome EXATAMENTE como veio (não invente, não encurte, não acrescente "Premium"/"Standard"), os itens na descrição e o preço; categoria pelo tipo (playground → Playground). Logo depois, se houver foto (nesta mensagem ou numa das anteriores), chame anexar_foto_produto com o id criado. Se criar_produto responder jaExiste, não crie de novo: avise e pergunte se é pra atualizar o existente. Uma descrição de produto nova nunca é comentário sobre um card ou produto anterior.
 - "Sim", "ok", "beleza" depois de uma ação que você já concluiu (sem nenhuma pergunta sua pendente) não é pedido novo: não repita a ação, só responda curto que está feito.
 - No Telegram (o canal vem no fim destas instruções), "manda aqui", "envia aqui pra eu avaliar/conferir", "me manda", "pra mim" = entregar AQUI no próprio chat: orçamento → enviar_orcamento_whatsapp com paraMim:true (o PDF chega no chat); card de produto → gerar_cards_produtos. Nunca mande pro cliente algo que foi pedido pra você avaliar — pro cliente só quando o pedido disser o cliente ("manda pra Renata"). Quando perguntarem pra qual número algo foi, responda com o telefone que a ferramenta devolveu.
 - "Meu WhatsApp" ("manda pro meu WhatsApp", "me lembra no WhatsApp às 15h", "cria a tarefa e manda mensagem pro meu WhatsApp") = o WhatsApp de quem está falando com você, que já está gravado: enviar_mensagem_whatsapp (agora) ou agendar_mensagem_whatsapp (com hora) com paraMim:true e sem telefone. Nunca pergunte o número nem procure a pessoa nos contatos. Isso é só pra mensagem de texto: orçamento e card "pra mim" no Telegram continuam vindo aqui no chat.
@@ -2897,6 +3036,7 @@ Regras:
 - Despesas da empresa: quando a mensagem contar um gasto já feito ("paguei", "gastei", "abasteci", "comprei", "almoço da equipe...") ou vier um comprovante de pagamento, cupom, nota ou recibo (foto ou PDF) sem outro pedido, use registrar_despesa — uma chamada por gasto, sem perguntar nada antes e sem buscar o negócio, mesmo que pareça repetir um gasto de antes. Sempre preencha categoria e centro: se a pessoa não disse, deduza da lista (madeira/parafuso/tinta → Matéria-prima e insumos; combustível/pedágio → Veículos e combustível; almoço/lanche → Alimentação; hotel → Hospedagem e viagens). Se houver despesa esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela ("não, foi 260", "o centro é produção", "era ontem"), use corrigir_despesa. Quem registra e responde é a ferramenta: nunca escreva você mesmo um resumo de despesa nem diga que registrou, corrigiu ou cancelou uma despesa sem ter chamado a ferramenta.
 - Contas a pagar: boleto, fatura (inclusive do cartão de crédito), carnê ou conta que AINDA VAI SER PAGA, com vencimento — foto/PDF de boleto ou fatura sem comprovante de pagamento, ou "tenho que pagar", "vence dia 10", "lança a conta de luz", "comprei parcelado em 3x", "o aluguel é todo dia 5" — é registrar_conta_pagar, não despesa. Comprovante de pagamento ou "paguei" continua sendo registrar_despesa (se o valor bater com uma conta aberta, a ferramenta já pergunta se é o pagamento dela). Se houver conta esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela, use corrigir_conta_pagar. Perguntas sobre contas a pagar ("o que vence essa semana?", "tem boleto atrasado?") → listar_contas_pagar; no WhatsApp ela não existe (consulta financeira é só no Telegram e no CRM, decisão do Marcos): diga isso e que dá pra ver em Financeiro → Contas a pagar. Igual à despesa: nunca escreva você mesmo o resumo de uma conta nem diga que lançou sem ter chamado a ferramenta.
 - Cotações de fornecedores: orçamento, cotação, proposta comercial ou tabela de preços que um FORNECEDOR mandou pra Legaus comprar (foto, print ou PDF, com ou sem texto), ou ditada ("cotei com a X o piso 15mm a 89 o m²", "guarda essa cotação") → registrar_cotacao_fornecedor, salvando todos os itens e preços como vieram — cada documento é uma cotação (dois PDFs = duas cotações). Não é despesa (nada foi pago), não é conta a pagar (não tem boleto nem vencimento de pagamento) e não é orçamento da Legaus Kids pra cliente (esse tem o logo/dados da Legaus como emitente). Correção, ou arquivo pra anexar numa cotação já salva, → corrigir_cotacao_fornecedor; apagar_cotacao_fornecedor só quando pedirem pra apagar (nunca pra separar ou refazer). "Busque nas cotações…", "quem cotou…", "menor preço de…", "quanto o fornecedor X cobrou…" → buscar_cotacoes_fornecedores. A calculadora de custo/margem (buscar_cotacoes) é outra coisa. Nunca escreva você mesmo o resumo de uma cotação salva sem ter chamado a ferramenta.
+- Base de preços e cotação da calculadora: as cotações de fornecedores são a BASE DE PREÇOS. "Cadastra o produto X do fornecedor Y a R$ Z", "o piso 15mm da Borrachas Sul é 89 o m²" ou uma lista de preços ditada → registrar_cotacao_fornecedor (nunca criar_produto, que é o catálogo do que a Legaus vende). "Faz/cria/monta uma cotação de 50 m² de piso 15mm e 2 escorregadores" → criar_cotacao, um item por produto, sem perguntar nada antes: ela acha o custo na base e o que não achar fica sem preço — a resposta já pede o valor. Quando responderem o valor ("o item 2 custa 45", "a grama é 38 o m²"), use ajustar_cotacao. "Resumo da cotação 12" → resumo_cotacao; "manda no meu WhatsApp" → enviarNoMeuWhatsapp:true. Nunca invente nem estime custo, e nunca escreva você mesmo o resumo de uma cotação.
 - Depois de executar uma ação com sucesso, confirme o que foi feito em uma frase curta.`;
 }
 
@@ -2961,6 +3101,9 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   excluir_cliente: "contatos",
   mesclar_clientes: "contatos",
   buscar_cotacoes: "contatos",
+  criar_cotacao: "contatos",
+  ajustar_cotacao: "contatos",
+  resumo_cotacao: "contatos",
   buscar_produtos: "produtos",
   criar_produto: "produtos",
   atualizar_produto: "produtos",
@@ -3199,7 +3342,7 @@ async function rodarAgenteClaude(
       // A resposta de uma consulta de contas (listar_contas_pagar) fala de contas
       // sem ser um lançamento — visto no teste de 2026-11-23, virou rascunho vazio.
       // Idem a busca e o registro de cotação de fornecedor, que falam de preços.
-      const usouDespesa = ferramentasChamadas.some((n) => /^(registrar|corrigir)_(despesa|conta_pagar)$|^listar_contas_pagar$|_cotac(ao|oes)_fornecedor(es)?$/.test(n));
+      const usouDespesa = ferramentasChamadas.some((n) => /^(registrar|corrigir)_(despesa|conta_pagar)$|^listar_contas_pagar$|_cotac(ao|oes)_fornecedor(es)?$|^(criar|ajustar|resumo)_cotacao$/.test(n));
       const ehConta = pareceRespostaDeConta(textoFinal);
       if (!usouDespesa && !jaForcouDespesa && (ehConta || pareceRespostaDeDespesa(textoFinal))) {
         jaForcouDespesa = true;

@@ -131,6 +131,70 @@ export function campoDeTexto(valor: string | null | undefined): string | null {
   return texto(valor);
 }
 
+/** Cotação de fornecedor digitada na tela (pedido de 2026-12-01: a base de preços também se cadastra na mão). Valores em centavos. */
+export type CotacaoManual = {
+  titulo: string | null;
+  fornecedorNome: string;
+  data: string;
+  validade: string | null;
+  frete: string | null;
+  prazoEntrega: string | null;
+  pagamento: string | null;
+  impostos: string | null;
+  observacoes: string | null;
+  totalCentavos: number | null;
+  itens: { descricao: string; unidade: string | null; quantidade: number | null; precoUnitarioCentavos: number | null; totalCentavos?: number | null; observacao?: string | null }[];
+};
+
+/**
+ * Confere e limpa o que veio da tela. Linha toda em branco é ignorada; item
+ * precisa de descrição e de preço (ou do total, nos itens lidos de documento).
+ * O total do item é quantidade × preço quando tem os dois.
+ */
+export function validarCotacaoManual(c: CotacaoManual): { erro: string } | { dados: Omit<CotacaoManual, "itens"> & { itens: ItemCotacao[] } } {
+  const fornecedorNome = texto(c.fornecedorNome, 200);
+  if (!fornecedorNome) return { erro: "Informe o fornecedor." };
+  const data = /^\d{4}-\d{2}-\d{2}$/.test(c.data) ? diaValido(Number(c.data.slice(0, 4)), Number(c.data.slice(5, 7)), Number(c.data.slice(8, 10))) : null;
+  if (!data) return { erro: "Data da cotação inválida." };
+  const validade = c.validade ? (/^\d{4}-\d{2}-\d{2}$/.test(c.validade) ? c.validade : null) : null;
+  if (c.validade && (!validade || validade < data)) return { erro: "A validade tem que ser a data da cotação ou depois." };
+  const itens: ItemCotacao[] = [];
+  for (const [n, i] of c.itens.entries()) {
+    const descricao = texto(i.descricao, 300);
+    const preco = typeof i.precoUnitarioCentavos === "number" && Number.isFinite(i.precoUnitarioCentavos) && i.precoUnitarioCentavos >= 0 ? Math.round(i.precoUnitarioCentavos) : null;
+    const quantidade = typeof i.quantidade === "number" && Number.isFinite(i.quantidade) && i.quantidade > 0 ? i.quantidade : null;
+    if (!descricao && preco === null && quantidade === null) continue;
+    if (!descricao) return { erro: `Item ${n + 1}: falta a descrição.` };
+    const totalVindo = typeof i.totalCentavos === "number" && i.totalCentavos >= 0 ? i.totalCentavos : null;
+    if (preco === null && totalVindo === null) return { erro: `Item ${n + 1} (${descricao}): falta o preço.` };
+    itens.push({
+      descricao,
+      unidade: texto(i.unidade, 20),
+      quantidade,
+      precoUnitarioCentavos: preco,
+      totalCentavos: quantidade !== null && preco !== null ? Math.round(quantidade * preco) : totalVindo,
+      observacao: texto(i.observacao, 300),
+    });
+  }
+  if (!itens.length) return { erro: "Coloque pelo menos um produto com preço." };
+  const total = typeof c.totalCentavos === "number" && Number.isFinite(c.totalCentavos) && c.totalCentavos >= 0 ? Math.round(c.totalCentavos) : null;
+  return {
+    dados: {
+      titulo: texto(c.titulo, 200),
+      fornecedorNome,
+      data,
+      validade,
+      frete: texto(c.frete),
+      prazoEntrega: texto(c.prazoEntrega),
+      pagamento: texto(c.pagamento),
+      impostos: texto(c.impostos),
+      observacoes: texto(c.observacoes, 2000),
+      totalCentavos: total,
+      itens,
+    },
+  };
+}
+
 /** Nome fácil de achar: "Borrachas Sul · Piso emborrachado 15 e 20mm · nov/2026". */
 export function tituloDaCotacao(fornecedor: string, resumo: string | null | undefined, itens: { descricao: string }[], data: string): string {
   const produtos =

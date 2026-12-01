@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { ChevronDown, ChevronRight, FileText, Loader2, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,10 +11,13 @@ import { diaBrasilia } from "@/lib/utils/brasilia";
 import { centavosParaReais } from "@/lib/utils/money";
 import type { CotacaoFornecedorVM } from "@/lib/server/cotacoes-fornecedores";
 import { excluirCotacaoFornecedorAction } from "@/app/(app)/cadastros/cotacoes-fornecedores/actions";
+import { CotacaoFornecedorDialog } from "@/app/(app)/cadastros/cotacoes-fornecedores/cotacao-fornecedor-dialog";
 
 // Cotações de fornecedores (pedido de 2026-11-24): o que os fornecedores
-// cotaram, pra consultar na formação de preço. Quem salva é o agente (foto,
-// print ou PDF no WhatsApp/Telegram/chat); aqui se consulta, busca e apaga.
+// cotaram, pra consultar na formação de preço. O agente salva (foto, print,
+// PDF ou áudio no WhatsApp/Telegram/chat); aqui se consulta, busca, apaga e,
+// desde 2026-12-01, cadastra e edita na mão — é a base de preços com que o
+// agente monta as cotações da calculadora.
 
 const urlArquivo = (id: string) => `/api/cotacoes-fornecedores/arquivo/${id}`;
 
@@ -23,7 +26,7 @@ function Validade({ validade, hoje }: { validade: string | null; hoje: string })
   return validade < hoje ? <Badge variant="destructive">vencida em {dataBR(validade)}</Badge> : <Badge variant="success">válida até {dataBR(validade)}</Badge>;
 }
 
-function DetalheCotacao({ c, onApagada }: { c: CotacaoFornecedorVM; onApagada: (id: string) => void }) {
+function DetalheCotacao({ c, onApagada, onEditar }: { c: CotacaoFornecedorVM; onApagada: (id: string) => void; onEditar: (c: CotacaoFornecedorVM) => void }) {
   const [pending, startTransition] = useTransition();
   const [erro, setErro] = useState<string | null>(null);
   const condicoes = [
@@ -75,25 +78,31 @@ function DetalheCotacao({ c, onApagada }: { c: CotacaoFornecedorVM; onApagada: (
             <span className="truncate">{a.nome}</span>
           </a>
         ))}
-        <Button variant="ghost" size="sm" className="ml-auto text-destructive hover:text-destructive" onClick={apagar} disabled={pending}>
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => onEditar(c)}>
+          <Pencil className="size-4" />
+          Editar
+        </Button>
+        <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={apagar} disabled={pending}>
           {pending ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
           Apagar
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
         Salva por {c.registradaPorNome}
-        {c.origem === "ARQUIVO" ? " a partir do arquivo" : c.origem === "AUDIO" ? " por áudio" : c.origem === "TEXTO" ? " por mensagem" : ""}.
+        {c.origem === "ARQUIVO" ? " a partir do arquivo" : c.origem === "AUDIO" ? " por áudio" : c.origem === "TEXTO" ? " por mensagem" : " na tela"}.
       </p>
       {erro && <p className="text-xs text-destructive">{erro}</p>}
     </div>
   );
 }
 
-export function ListaCotacoesFornecedores({ cotacoes: iniciais }: { cotacoes: CotacaoFornecedorVM[] }) {
+export function ListaCotacoesFornecedores({ cotacoes: iniciais, fornecedoresCadastrados }: { cotacoes: CotacaoFornecedorVM[]; fornecedoresCadastrados: string[] }) {
   const [apagadas, setApagadas] = useState<Set<string>>(new Set());
   const [busca, setBusca] = useState("");
   const [fornecedor, setFornecedor] = useState("");
   const [aberta, setAberta] = useState<string | null>(null);
+  // undefined = fechado; null = cadastro novo.
+  const [editando, setEditando] = useState<CotacaoFornecedorVM | null | undefined>(undefined);
   const hoje = diaBrasilia(new Date());
 
   const cotacoes = useMemo(
@@ -101,6 +110,7 @@ export function ListaCotacoesFornecedores({ cotacoes: iniciais }: { cotacoes: Co
     [iniciais, apagadas, fornecedor],
   );
   const fornecedores = useMemo(() => [...new Set(iniciais.map((c) => c.fornecedorNome))].sort((a, b) => a.localeCompare(b)), [iniciais]);
+  const sugestoesFornecedor = useMemo(() => [...new Set([...fornecedoresCadastrados, ...fornecedores])].sort((a, b) => a.localeCompare(b)), [fornecedoresCadastrados, fornecedores]);
   const achados = useMemo(() => {
     if (!busca.trim()) return null;
     const itens = cotacoes.flatMap((c) => c.itens.map((i) => ({ ...i, cotacao: c })));
@@ -114,7 +124,7 @@ export function ListaCotacoesFornecedores({ cotacoes: iniciais }: { cotacoes: Co
   return (
     <div className="flex h-full flex-col">
       <div className="space-y-2 border-b bg-card px-4 py-3 sm:px-6">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_16rem]">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_16rem_auto]">
           <div className="relative min-w-0">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar produto — ex.: piso emborrachado 15mm" className="w-full min-w-0 pl-8" aria-label="Buscar produto nas cotações" />
@@ -132,10 +142,15 @@ export function ListaCotacoesFornecedores({ cotacoes: iniciais }: { cotacoes: Co
               </option>
             ))}
           </select>
+          <Button onClick={() => setEditando(null)}>
+            <Plus className="size-4" />
+            Cadastrar preços
+          </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Mande a foto, o print ou o PDF da cotação pro agente (WhatsApp, Telegram ou o chat do CRM) que ele lê, identifica o fornecedor e os produtos e salva aqui. Pra
-          consultar, pergunte a ele: &quot;busque nas cotações por …&quot;.
+          Cadastre os preços aqui ou mande a foto, o print, o PDF ou um áudio pro agente (WhatsApp, Telegram ou o chat do CRM), que ele identifica o fornecedor e os
+          produtos e salva. Pra consultar: &quot;busque nas cotações por …&quot;. Pra montar uma cotação com esses preços: &quot;faz uma cotação de 50 m² de piso 15mm e
+          2 escorregadores&quot;.
         </p>
       </div>
 
@@ -190,11 +205,21 @@ export function ListaCotacoesFornecedores({ cotacoes: iniciais }: { cotacoes: Co
                   </div>
                 </div>
               </button>
-              {aberta === c.id && <DetalheCotacao c={c} onApagada={apagada} />}
+              {aberta === c.id && <DetalheCotacao c={c} onApagada={apagada} onEditar={setEditando} />}
             </div>
           ))
         )}
       </div>
+
+      {editando !== undefined && (
+        <CotacaoFornecedorDialog
+          key={editando?.id ?? "nova"}
+          open
+          onOpenChange={(open) => !open && setEditando(undefined)}
+          cotacao={editando}
+          fornecedores={sugestoesFornecedor}
+        />
+      )}
     </div>
   );
 }
