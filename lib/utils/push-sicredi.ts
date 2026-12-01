@@ -21,6 +21,8 @@
 // O Android às vezes entrega só a primeira linha (notificação recolhida):
 // aí vale o que der pra ler (direção e valor) e a hora em que chegou.
 
+import { negociosParecidos, type NegocioAgente } from "./despesa-agente";
+
 export type DirecaoPush = "SAIDA" | "ENTRADA";
 
 export type PushLido = {
@@ -114,10 +116,53 @@ export function lerPushSicredi(titulo: string | null | undefined, texto: string 
   };
 }
 
-/** Botões da entrada: um negócio por linha + "não é de negócio". */
-export function botoesDeEntrada(avisoId: string, negocios: { id: string; titulo: string }[]): { texto: string; dados: string }[][] {
-  const linhas = negocios.map((n) => [{ texto: n.titulo.length > 48 ? `${n.titulo.slice(0, 47)}…` : n.titulo, dados: `an:${avisoId}:${n.id}` }]);
-  return [...linhas, [{ texto: "🚫 Não é de negócio", dados: `ax:${avisoId}` }]];
+/**
+ * Quanto do valor do negócio a entrada é, quando bate com uma parte redonda
+ * (100%, 95%… 5%, com até R$ 1 de diferença). Em 01/12/2026 a entrada de 50%
+ * do Grama Escola Três de Maio não apareceu entre os botões.
+ */
+export function parteDoNegocio(entradaCentavos: number, negocioCentavos: number): number | null {
+  if (entradaCentavos <= 0 || negocioCentavos < 10000) return null;
+  for (let parte = 100; parte >= 5; parte -= 5) {
+    if (Math.abs(entradaCentavos - (negocioCentavos * parte) / 100) <= 100) return parte;
+  }
+  return null;
+}
+
+export type SugestaoEntrada = { id: string; titulo: string; parte: number | null };
+
+/**
+ * Negócios pros botões da entrada, na ordem: o valor inteiro, a metade, o
+ * nome parecido com quem pagou ou com a mensagem do Pix, outra parte redonda
+ * e, pra completar, os mais recentes (a lista já vem do mais recente).
+ */
+export function sugestoesDeEntrada(
+  entrada: { valorCentavos: number; pista: string },
+  negocios: (NegocioAgente & { valorCentavos: number })[],
+  limite = 6,
+): SugestaoEntrada[] {
+  const parte = new Map(negocios.map((n) => [n.id, parteDoNegocio(entrada.valorCentavos, n.valorCentavos)]));
+  const escolhidos = new Map<string, SugestaoEntrada>();
+  const incluir = (n: NegocioAgente) => {
+    if (!escolhidos.has(n.id)) escolhidos.set(n.id, { id: n.id, titulo: n.titulo, parte: parte.get(n.id) ?? null });
+  };
+  for (const n of negocios) if (parte.get(n.id) === 100) incluir(n);
+  for (const n of negocios) if (parte.get(n.id) === 50) incluir(n);
+  if (entrada.pista) for (const n of negociosParecidos(entrada.pista, negocios, 4)) incluir(n);
+  for (const n of negocios) if (parte.get(n.id)) incluir(n);
+  for (const n of negocios) incluir(n);
+  return [...escolhidos.values()].slice(0, limite);
+}
+
+/** Botões da entrada: um negócio por linha (com a parte do valor, se bater) + "outro negócio" + "não é de negócio". */
+export function botoesDeEntrada(avisoId: string, negocios: { id: string; titulo: string; parte?: number | null }[]): { texto: string; dados: string }[][] {
+  const linhas = negocios.map((n) => {
+    const sufixo = n.parte ? ` · ${n.parte}%` : "";
+    const max = 48 - sufixo.length;
+    const titulo = n.titulo.length > max ? `${n.titulo.slice(0, max - 1)}…` : n.titulo;
+    return [{ texto: `${titulo}${sufixo}`, dados: `an:${avisoId}:${n.id}` }];
+  });
+  return [...linhas, [{ texto: "✏️ Outro negócio (texto ou áudio)", dados: `ao:${avisoId}` }], [{ texto: "🚫 Não é de negócio", dados: `ax:${avisoId}` }]];
 }
 
 /**

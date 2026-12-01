@@ -7,9 +7,9 @@ import { carregarCadastrosDespesa, pedirConfirmacao, type RespostaDespesa } from
 import { perguntarPagamentoDaDespesa } from "@/lib/server/conta-pagamento";
 import { diaBrasilia, somarDias } from "@/lib/utils/brasilia";
 import { dataDaDespesa, ROTULO_CONTA } from "@/lib/utils/despesas";
-import { botoesDeParecida, montarDespesaDaMensagem, negociosParecidos } from "@/lib/utils/despesa-agente";
+import { botoesDeParecida, montarDespesaDaMensagem, negociosParecidos, resolverNegocio } from "@/lib/utils/despesa-agente";
 import { semVendaComPosVenda } from "@/lib/utils/negocio-pos-venda";
-import { botoesDeEntrada, lerPushSicredi, negocioDoAviso, type PushLido } from "@/lib/utils/push-sicredi";
+import { botoesDeEntrada, lerPushSicredi, negocioDoAviso, parteDoNegocio, sugestoesDeEntrada, type PushLido } from "@/lib/utils/push-sicredi";
 import { lerPushInfinitePay } from "@/lib/utils/push-infinitepay";
 import { contaPropriaDoPush, type ContaPropria } from "@/lib/utils/contas-proprias";
 import type { PedidoBotao } from "@/lib/utils/agente-canal";
@@ -230,38 +230,39 @@ async function avisoDeSaida(
   return pedirConfirmacao(despesa.id, identificador, `${intro} O que foi? Confira:`);
 }
 
-async function avisoDeEntrada(avisoId: string, conta: ContaBancaria, lido: PushLido, dataHora: Date): Promise<RespostaDespesa> {
+/** Negócios que podem receber uma entrada: sem os perdidos (os excluídos o lib/db já tira), venda e pós-venda contados uma vez. */
+async function negociosParaEntrada() {
   const negocios = await prisma.negocio.findMany({
     select: { id: true, titulo: true, valorCentavos: true, contato: { select: { nome: true } }, etapa: { select: { tipo: true } } },
     orderBy: { updatedAt: "desc" },
     take: 200,
   });
-  const abertos = semVendaComPosVenda(
+  return semVendaComPosVenda(
     negocios
       .filter((n) => n.etapa?.tipo !== "PERDIDO")
       .map((n) => ({ id: n.id, titulo: n.titulo, valorCentavos: n.valorCentavos, contatoNome: n.contato?.nome ?? null })),
   );
-  // Mesmo valor primeiro, depois o cliente com nome parecido com quem mandou,
-  // e completa com os mais recentes.
-  const escolhidos = new Map<string, { id: string; titulo: string }>();
-  for (const n of abertos.filter((n) => n.valorCentavos === lido.valorCentavos)) escolhidos.set(n.id, n);
+}
+
+async function avisoDeEntrada(avisoId: string, conta: ContaBancaria, lido: PushLido, dataHora: Date): Promise<RespostaDespesa> {
   // A mensagem do Pix costuma dizer do que é ("2ª parcela playground escola X").
   const pista = [lido.contraparte, lido.mensagem].filter(Boolean).join(" ");
-  if (pista) for (const n of negociosParecidos(pista, abertos, 4)) escolhidos.set(n.id, n);
-  for (const n of abertos) {
-    if (escolhidos.size >= 6) break;
-    escolhidos.set(n.id, n);
-  }
-
+  const sugestoes = sugestoesDeEntrada({ valorCentavos: lido.valorCentavos, pista }, await negociosParaEntrada());
   return {
-    mensagem: `💰 *${ROTULO_CONTA[conta]}* · ${lido.meio === "PIX" ? "Pix recebido" : "Recebimento"}: *${reais(lido.valorCentavos)}*${lido.contraparte ? ` de ${lido.contraparte}` : ""} (${quando(dataHora)}).${lido.mensagem ? `\n💬 "${lido.mensagem}"` : ""}\nDe qual negócio é? Fica anotado pra conciliação sugerir quando o extrato chegar.`,
-    botoes: botoesDeEntrada(avisoId, [...escolhidos.values()].slice(0, 6)),
+    mensagem: `💰 *${ROTULO_CONTA[conta]}* · ${lido.meio === "PIX" ? "Pix recebido" : "Recebimento"}: *${reais(lido.valorCentavos)}*${lido.contraparte ? ` de ${lido.contraparte}` : ""} (${quando(dataHora)}).${lido.mensagem ? `\n💬 "${lido.mensagem}"` : ""}\nDe qual negócio é? Se não estiver nos botões, mande o nome do negócio por texto ou áudio. Fica anotado pra conciliação sugerir quando o extrato chegar.`,
+    botoes: botoesDeEntrada(avisoId, sugestoes),
   };
 }
 
-/** Toque nos botões da entrada ("é desse negócio" / "não é de negócio"). Só vale na conversa de quem recebe os avisos. */
+function anotado(aviso: { valorCentavos: number; contraparte: string | null }, negocio: { titulo: string; valorCentavos: number }): string {
+  const parte = parteDoNegocio(aviso.valorCentavos, negocio.valorCentavos);
+  const deQuanto = parte && parte < 100 ? ` (${parte}% dos ${reais(negocio.valorCentavos)} do negócio)` : "";
+  return `✅ Anotado: *${reais(aviso.valorCentavos)}* de ${aviso.contraparte ?? "?"} é do negócio *${negocio.titulo}*${deQuanto}. Quando o extrato chegar, a conciliação já sugere esse negócio.`;
+}
+
+/** Toque nos botões da entrada ("é desse negócio" / "outro negócio" / "não é de negócio"). Só vale na conversa de quem recebe os avisos. */
 export async function responderBotaoAviso(pedido: PedidoBotao, identificador: string): Promise<RespostaDespesa | null> {
-  if (pedido.tipo !== "aviso-negocio" && pedido.tipo !== "aviso-ignorar") return null;
+  if (pedido.tipo !== "aviso-negocio" && pedido.tipo !== "aviso-ignorar" && pedido.tipo !== "aviso-outro") return null;
   const destino = await destinatarioDosAvisos();
   if (!destino?.telegramId || identificador !== `tg:${destino.telegramId}`) return null;
   const aviso = await prisma.avisoBancario.findUnique({ where: { id: pedido.avisoId } });
@@ -271,10 +272,62 @@ export async function responderBotaoAviso(pedido: PedidoBotao, identificador: st
     await prisma.avisoBancario.update({ where: { id: aviso.id }, data: { status: "IGNORADO", negocioId: null } });
     return { mensagem: "Ok, fica sem negócio — na conciliação você classifica como quiser." };
   }
-  const negocio = await prisma.negocio.findUnique({ where: { id: pedido.negocioId }, select: { id: true, titulo: true } });
+  if (pedido.tipo === "aviso-outro") {
+    // Atualizar o aviso é o que faz o nome que vier na próxima mensagem cair
+    // nele (vincularEntradaPorTexto pega o pendente mexido por último).
+    await prisma.avisoBancario.update({ where: { id: aviso.id }, data: { status: "PENDENTE", negocioId: null } });
+    return { mensagem: `De qual negócio é o Pix de *${reais(aviso.valorCentavos)}* de ${aviso.contraparte ?? "?"}? Mande o nome do negócio por texto ou áudio.` };
+  }
+  const negocio = await prisma.negocio.findUnique({ where: { id: pedido.negocioId }, select: { id: true, titulo: true, valorCentavos: true } });
   if (!negocio) return { mensagem: "Não achei mais esse negócio." };
   await prisma.avisoBancario.update({ where: { id: aviso.id }, data: { status: "RESPONDIDO", negocioId: negocio.id } });
-  return { mensagem: `✅ Anotado: *${reais(aviso.valorCentavos)}* de ${aviso.contraparte ?? "?"} é do negócio *${negocio.titulo}*. Quando o extrato chegar, a conciliação já sugere esse negócio.` };
+  return { mensagem: anotado(aviso, negocio) };
+}
+
+/** Até quantos dias atrás um recebimento avisado pode ser ligado a um negócio pela conversa. */
+const DIAS_ENTRADA_PELA_CONVERSA = 15;
+
+/**
+ * "Esse Pix é da entrada do negócio X" por texto ou áudio (pedido de
+ * 2026-12-01): liga o recebimento avisado a um negócio, igual ao botão. Sem
+ * valor, vale o recebimento sem negócio mexido por último (o mais novo, ou o
+ * do "Outro negócio" tocado agora); com valor, pode trocar o negócio de um
+ * que já foi respondido. Nome que empata entre negócios vira botões.
+ */
+export async function vincularEntradaPorTexto(input: { negocioId?: string; negocioBusca?: string; valorCentavos?: number }): Promise<RespostaDespesa> {
+  const desde = new Date(Date.now() - DIAS_ENTRADA_PELA_CONVERSA * 86_400_000);
+  const avisos = await prisma.avisoBancario.findMany({
+    where: {
+      direcao: "ENTRADA",
+      criadoEm: { gte: desde },
+      ...(input.valorCentavos ? { valorCentavos: input.valorCentavos, status: { not: "TRANSFERENCIA" } } : { status: "PENDENTE" }),
+    },
+    orderBy: { atualizadoEm: "desc" },
+    take: 10,
+  });
+  const aviso = avisos.find((a) => a.status === "PENDENTE") ?? avisos[0];
+  if (!aviso) {
+    return {
+      mensagem: input.valorCentavos
+        ? `Não achei recebimento de *${reais(input.valorCentavos)}* avisado nos últimos ${DIAS_ENTRADA_PELA_CONVERSA} dias.`
+        : `Não tem recebimento esperando negócio nos últimos ${DIAS_ENTRADA_PELA_CONVERSA} dias. Se for um que já foi respondido, me diga o valor.`,
+    };
+  }
+
+  const negocios = await negociosParaEntrada();
+  let negocio = input.negocioId ? (negocios.find((n) => n.id === input.negocioId) ?? null) : null;
+  if (!negocio && input.negocioBusca) negocio = resolverNegocio(input.negocioBusca, negocios);
+  if (!negocio) {
+    const parecidos = input.negocioBusca ? negociosParecidos(input.negocioBusca, negocios, 5) : [];
+    const doPix = `o Pix de *${reais(aviso.valorCentavos)}* de ${aviso.contraparte ?? "?"}`;
+    if (!parecidos.length) return { mensagem: `Não achei o negócio "${input.negocioBusca ?? ""}" pra ${doPix}. Mande o nome como está no CRM.` };
+    const sugestoes = parecidos.map((n) => ({ id: n.id, titulo: n.titulo, parte: parteDoNegocio(aviso.valorCentavos, n.valorCentavos) }));
+    return { mensagem: `Qual destes é ${doPix}?`, botoes: botoesDeEntrada(aviso.id, sugestoes) };
+  }
+
+  await prisma.avisoBancario.update({ where: { id: aviso.id }, data: { status: "RESPONDIDO", negocioId: negocio.id } });
+  const outros = await prisma.avisoBancario.count({ where: { direcao: "ENTRADA", status: "PENDENTE", criadoEm: { gte: desde } } });
+  return { mensagem: anotado(aviso, negocio) + (outros ? `\nAinda tem ${outros} recebimento(s) sem negócio.` : "") };
 }
 
 /**

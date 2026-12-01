@@ -101,8 +101,8 @@ import { listarContasPagar } from "@/lib/server/contas-pagar";
 import { diaBrasilia } from "@/lib/utils/brasilia";
 import { pareceRespostaDeConta, type ExtracaoConta } from "@/lib/utils/conta-agente";
 import { centroDaConta, dataBR, filtroContasDaUrl, parametrosDoFiltro, prazoLegivel, rotuloParcela, situacaoLegivel, totaisPor } from "@/lib/utils/contas-pagar";
-import { canalDoIdentificador, lerBotao, type Botoes, type CanalAgente } from "@/lib/utils/agente-canal";
-import { responderBotaoAviso } from "@/lib/server/push-bancario";
+import { canalDoIdentificador, lerBotao, whatsappDoUsuario, type Botoes, type CanalAgente } from "@/lib/utils/agente-canal";
+import { responderBotaoAviso, vincularEntradaPorTexto } from "@/lib/server/push-bancario";
 import { moduloPermitido, type ModuloKey } from "@/lib/auth/permissoes";
 import type { ComandoAgente, OrigemComando, OrigemContaPagar, OrigemDespesa, Prisma, StatusOrcamento } from "@prisma/client";
 
@@ -452,6 +452,38 @@ async function resolverTelefoneCliente(
   }
   if (telefoneOrigem) return { telefone: telefoneOrigem, nomeExibicao: "você" };
   return { telefone: null, nomeExibicao: "cliente não identificado" };
+}
+
+/**
+ * O WhatsApp de quem está falando com o agente: no WhatsApp, o próprio
+ * número; no Telegram e no CRM, o gravado no usuário (whatsappDoUsuario).
+ * Em 01/12/2026 o agente perguntava o número a cada "manda pro meu WhatsApp".
+ */
+async function meuWhatsapp(ctx: CtxFerramenta): Promise<string | null> {
+  if (ctx.telefoneOrigem) return ctx.telefoneOrigem;
+  const usuario = await prisma.user.findUnique({ where: { id: ctx.usuarioId }, select: { canaisAgente: true } });
+  return whatsappDoUsuario(usuario?.canaisAgente);
+}
+
+/** Mensagem de texto: com paraMim, o número de quem pede tem que estar gravado; com telefone, vale a regra de sempre. */
+async function validarDestinoDaMensagem(args: ArgsFerramenta, ctx: CtxFerramenta): Promise<string | null> {
+  if (args.paraMim && !args.telefone) {
+    return (await meuWhatsapp(ctx)) ? null : "O WhatsApp de quem está pedindo não está gravado no usuário do CRM — peça o número (ou pro administrador gravar).";
+  }
+  if (!args.telefone) return "Informe o telefone, ou paraMim:true se for pro WhatsApp de quem está pedindo.";
+  return validarTelefoneInformado(args, ctx);
+}
+
+/** Destino de uma mensagem de texto: o telefone informado ou, com paraMim, o WhatsApp de quem pediu. */
+async function destinoDaMensagem(args: { telefone?: string; paraMim?: boolean }, ctx: CtxFerramenta): Promise<{ telefone: string; rotulo: string }> {
+  if (args.paraMim && !args.telefone) {
+    const meu = await meuWhatsapp(ctx);
+    if (!meu) throw new Error("Não tenho o seu WhatsApp gravado no seu usuário do CRM — peça pro administrador gravar, ou me passe o número.");
+    return { telefone: meu, rotulo: `seu WhatsApp, ${telefoneLegivel(meu)}` };
+  }
+  const telefone = (args.telefone ?? "").replace(/\D/g, "");
+  if (telefone.length < 10) throw new Error("Telefone inválido.");
+  return { telefone, rotulo: `WhatsApp de ${telefoneLegivel(telefone)}` };
 }
 
 /**
@@ -1362,29 +1394,30 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "enviar_mensagem_whatsapp",
-    validar: validarTelefoneInformado,
+    validar: validarDestinoDaMensagem,
     description:
-      "Manda uma mensagem de texto direto pro WhatsApp de um contato/cliente — use principalmente pra mandar a sugestão de resposta de um lead novo depois que o Marcos/Dani confirmar (a notificação de lead novo já traz nome, telefone e a sugestão pronta; se a pessoa só disser 'manda'/'pode enviar', use o telefone e o texto da sugestão que já apareceram nessa conversa). Também serve pra responder qualquer conversa do WhatsApp por pedido direto. Ação sensível — sempre pede confirmação antes.",
+      "Manda uma mensagem de texto direto pro WhatsApp de um contato/cliente — use principalmente pra mandar a sugestão de resposta de um lead novo depois que o Marcos/Dani confirmar (a notificação de lead novo já traz nome, telefone e a sugestão pronta; se a pessoa só disser 'manda'/'pode enviar', use o telefone e o texto da sugestão que já apareceram nessa conversa). Também serve pra responder qualquer conversa do WhatsApp por pedido direto. Pro WhatsApp de QUEM ESTÁ PEDINDO ('manda pro meu WhatsApp', 'me manda no WhatsApp', 'mensagem pra mim no WhatsApp'), passe paraMim:true e deixe telefone em branco — o número dele já está gravado: nunca pergunte o número nem procure a pessoa nos contatos. Ação sensível — sempre pede confirmação antes.",
     input_schema: {
       type: "object",
       properties: {
         telefone: { type: "string", description: "Com DDI, só números — o telefone do CLIENTE/lead, não o de quem está dando o comando" },
+        paraMim: { type: "boolean", description: "true quando é pro WhatsApp de quem está pedindo (aí sem telefone)" },
         texto: { type: "string" },
       },
-      required: ["telefone", "texto"],
+      required: ["texto"],
     },
     sensivel: true,
-    async descreverAcao(args) {
-      const { telefone, texto } = args as { telefone: string; texto: string };
-      return `mandar pro WhatsApp de ${telefone}: "${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`;
+    async descreverAcao(args, ctx) {
+      const { texto } = args as { texto: string };
+      const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
+      return `mandar pro ${destino.rotulo}: "${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`;
     },
-    async executar(args) {
-      const { telefone, texto } = args as { telefone: string; texto: string };
-      const telefoneFinal = telefone.replace(/\D/g, "");
-      if (telefoneFinal.length < 10) throw new Error("Telefone inválido.");
-      const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: telefoneFinal });
+    async executar(args, ctx) {
+      const { texto } = args as { texto: string };
+      const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
+      const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: destino.telefone });
       await registrarMensagem({ conversaId: conversa.id, texto, direcao: "SAIDA", origem: "SISTEMA" });
-      return { enviado: true, telefone: telefoneFinal };
+      return { enviado: true, telefone: telefoneLegivel(destino.telefone) };
     },
   },
   {
@@ -1432,33 +1465,34 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "agendar_mensagem_whatsapp",
-    validar: validarTelefoneInformado,
+    validar: validarDestinoDaMensagem,
     description:
-      "Agenda uma mensagem de texto pro WhatsApp de um contato/cliente pra ser enviada automaticamente numa data/hora futura — usa a mesma fila de 'Mensagem agendada' que já existe na aba Atendimento do CRM (aparece lá, pode ser cancelada por lá também). Use quando o pedido for pra mandar depois ('mais tarde', 'amanhã de manhã', 'sexta às 14h'). Se for pra mandar AGORA, use enviar_mensagem_whatsapp em vez dessa. Ação sensível — sempre pede confirmação antes.",
+      "Agenda uma mensagem de texto pro WhatsApp de um contato/cliente pra ser enviada automaticamente numa data/hora futura — usa a mesma fila de 'Mensagem agendada' que já existe na aba Atendimento do CRM (aparece lá, pode ser cancelada por lá também). Use quando o pedido for pra mandar depois ('mais tarde', 'amanhã de manhã', 'sexta às 14h'). Se for pra mandar AGORA, use enviar_mensagem_whatsapp em vez dessa. Lembrete pro WhatsApp de QUEM ESTÁ PEDINDO ('manda pro meu WhatsApp às 15h', 'me lembra no WhatsApp amanhã') → paraMim:true, sem telefone — o número dele já está gravado: nunca pergunte o número nem procure a pessoa nos contatos. Ação sensível — sempre pede confirmação antes.",
     input_schema: {
       type: "object",
       properties: {
         telefone: { type: "string", description: "Com DDI, só números — o telefone do CLIENTE/lead, não o de quem está dando o comando" },
+        paraMim: { type: "boolean", description: "true quando é pro WhatsApp de quem está pedindo (aí sem telefone)" },
         texto: { type: "string" },
         dataHora: { type: "string", description: "Data e hora exata (horário de Brasília) no formato AAAA-MM-DDTHH:mm, ex: 2026-09-01T09:30" },
       },
-      required: ["telefone", "texto", "dataHora"],
+      required: ["texto", "dataHora"],
     },
     sensivel: true,
-    async descreverAcao(args) {
-      const { telefone, texto, dataHora } = args as { telefone: string; texto: string; dataHora: string };
+    async descreverAcao(args, ctx) {
+      const { texto, dataHora } = args as { texto: string; dataHora: string };
+      const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
       const quando = parseDataHoraBrasilia(dataHora).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
-      return `agendar pro WhatsApp de ${telefone}, pra ${quando}: "${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`;
+      return `agendar pro ${destino.rotulo}, pra ${quando}: "${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`;
     },
-    async executar(args, { usuarioId }) {
-      const { telefone, texto, dataHora } = args as { telefone: string; texto: string; dataHora: string };
-      const telefoneFinal = telefone.replace(/\D/g, "");
-      if (telefoneFinal.length < 10) throw new Error("Telefone inválido.");
+    async executar(args, ctx) {
+      const { texto, dataHora } = args as { texto: string; dataHora: string };
+      const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
       const agendadaPara = parseDataHoraBrasilia(dataHora);
       if (agendadaPara.getTime() <= Date.now()) throw new Error("A data/hora precisa ser no futuro.");
-      const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: telefoneFinal });
-      const agendada = await criarMensagemAgendada({ conversaId: conversa.id, texto, agendadaPara, criadaPorId: usuarioId });
-      return { agendado: true, id: agendada.id, para: agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) };
+      const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: destino.telefone });
+      const agendada = await criarMensagemAgendada({ conversaId: conversa.id, texto, agendadaPara, criadaPorId: ctx.usuarioId });
+      return { agendado: true, id: agendada.id, para: agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }), telefone: telefoneLegivel(destino.telefone) };
     },
   },
   {
@@ -2702,6 +2736,28 @@ const FERRAMENTAS: Ferramenta[] = [
     },
   },
   {
+    name: "vincular_recebimento_negocio",
+    description:
+      "Diz de qual negócio é um dinheiro que ENTROU (Pix ou recebimento avisado aqui pelo push do banco — a mensagem 💰 \"Pix recebido… De qual negócio é?\", que chega sem passar por você). Use quando disserem, por texto ou áudio, \"esse valor/esse Pix é do negócio X\", \"é a entrada do X\", \"é a 2ª parcela do X\", ou quando responderem só o nome do negócio depois de \"De qual negócio é o Pix…?\". Fica anotado pra conciliação sugerir esse negócio quando o extrato chegar — não cria receita nem mexe em dinheiro, por isso não pede confirmação. Informe negocioBusca (o nome como foi dito) ou negocioId (de buscar_negocios). valor (em reais) quando foi dito ou aparece na conversa (ex.: \"De qual negócio é o Pix de R$ 2.542,00…\"); sem valor, vale o último recebimento que ainda está sem negócio. Pra trocar o negócio de um recebimento já anotado, passe o valor. Se ela mostrar botões, o nome empatou: não escolha você.",
+    input_schema: {
+      type: "object",
+      properties: {
+        negocioBusca: { type: "string", description: "Nome do negócio como foi dito (ex.: Grama Escola Três de Maio)" },
+        negocioId: { type: "string" },
+        valor: { type: "number", description: "Valor recebido em reais (ex.: 2542.00)" },
+      },
+    },
+    respostaDireta: true,
+    async executar(args) {
+      const a = args as { negocioBusca?: string; negocioId?: string; valor?: number };
+      return vincularEntradaPorTexto({
+        negocioId: a.negocioId,
+        negocioBusca: a.negocioBusca,
+        valorCentavos: a.valor && a.valor > 0 ? Math.round(a.valor * 100) : undefined,
+      });
+    },
+  },
+  {
     name: "registrar_cotacao_fornecedor",
     description:
       "Salva uma COTAÇÃO DE FORNECEDOR — orçamento, cotação, proposta comercial ou tabela de preços que um fornecedor mandou pra Legaus COMPRAR (foto, print ou PDF), ou ditada ('cotei com a X o piso 15mm a 89 o m²'). Uma chamada por documento: dois PDFs são duas cotações, mesmo do mesmo fornecedor. Todos os itens e preços exatamente como vieram (não some IPI nem frete, não calcule nada). Salva direto, sem pedir confirmação, cadastra o fornecedor se for novo, e a resposta da ferramenta vai direto pro usuário. Use só o documento DESTA mensagem ou o que foi ditado: se pedirem pra salvar um arquivo que não veio nesta mensagem, não chame — peça pra mandar o arquivo de novo.",
@@ -2834,6 +2890,8 @@ Regras:
 - Cadastro de produto (pedido do Marcos): quando a mensagem trouxer a descrição de um produto — nome na primeira linha, itens e/ou preço — com ou sem foto, e nenhum outro pedido, é cadastro de produto novo. Chame criar_produto DIRETO, sem perguntar se é cadastro ou orçamento e sem pedir confirmação do nome, com o nome EXATAMENTE como veio (não invente, não encurte, não acrescente "Premium"/"Standard"), os itens na descrição e o preço; categoria pelo tipo (playground → Playground). Logo depois, se houver foto (nesta mensagem ou numa das anteriores), chame anexar_foto_produto com o id criado. Se criar_produto responder jaExiste, não crie de novo: avise e pergunte se é pra atualizar o existente. Uma descrição de produto nova nunca é comentário sobre um card ou produto anterior.
 - "Sim", "ok", "beleza" depois de uma ação que você já concluiu (sem nenhuma pergunta sua pendente) não é pedido novo: não repita a ação, só responda curto que está feito.
 - No Telegram (o canal vem no fim destas instruções), "manda aqui", "envia aqui pra eu avaliar/conferir", "me manda", "pra mim" = entregar AQUI no próprio chat: orçamento → enviar_orcamento_whatsapp com paraMim:true (o PDF chega no chat); card de produto → gerar_cards_produtos. Nunca mande pro cliente algo que foi pedido pra você avaliar — pro cliente só quando o pedido disser o cliente ("manda pra Renata"). Quando perguntarem pra qual número algo foi, responda com o telefone que a ferramenta devolveu.
+- "Meu WhatsApp" ("manda pro meu WhatsApp", "me lembra no WhatsApp às 15h", "cria a tarefa e manda mensagem pro meu WhatsApp") = o WhatsApp de quem está falando com você, que já está gravado: enviar_mensagem_whatsapp (agora) ou agendar_mensagem_whatsapp (com hora) com paraMim:true e sem telefone. Nunca pergunte o número nem procure a pessoa nos contatos. Isso é só pra mensagem de texto: orçamento e card "pra mim" no Telegram continuam vindo aqui no chat.
+- Recebimentos: o push do banco avisa aqui os Pix recebidos ("💰 … Pix recebido … De qual negócio é?") sem passar por você. Quando disserem de qual negócio é um dinheiro que entrou ("esse valor é a entrada do negócio X", "o Pix de 2.542 é do X", ou só o nome do negócio depois de "De qual negócio é o Pix…?"), use vincular_recebimento_negocio. Não pergunte qual valor: sem valor ela pega o último recebimento sem negócio.
 - Telefone: mostre sempre EXATAMENTE como a ferramenta devolveu (já vem no padrão brasileiro com o 9 do celular, ex.: (54) 99696-0296) — nunca reformate, encurte nem tire dígitos.
 - Quando vier um arquivo anexado que não é PDF nem imagem (planilha, documento, .zip etc.), você recebe o nome e o tipo dele sempre — e o conteúdo de verdade quando for um tipo de texto simples (csv, json, txt, html, xml). Pra reenviar/encaminhar QUALQUER arquivo anexado (imagem, PDF, planilha, o que for) pro WhatsApp de alguém, use enviar_arquivo_whatsapp — ela manda de verdade o arquivo que chegou nesse mesmo comando. Você TEM essa ferramenta: nunca diga que só consegue mandar texto ou card de produto quando o pedido for reenviar um anexo que acabou de chegar.
 - Despesas da empresa: quando a mensagem contar um gasto já feito ("paguei", "gastei", "abasteci", "comprei", "almoço da equipe...") ou vier um comprovante de pagamento, cupom, nota ou recibo (foto ou PDF) sem outro pedido, use registrar_despesa — uma chamada por gasto, sem perguntar nada antes e sem buscar o negócio, mesmo que pareça repetir um gasto de antes. Sempre preencha categoria e centro: se a pessoa não disse, deduza da lista (madeira/parafuso/tinta → Matéria-prima e insumos; combustível/pedágio → Veículos e combustível; almoço/lanche → Alimentação; hotel → Hospedagem e viagens). Se houver despesa esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela ("não, foi 260", "o centro é produção", "era ontem"), use corrigir_despesa. Quem registra e responde é a ferramenta: nunca escreva você mesmo um resumo de despesa nem diga que registrou, corrigiu ou cancelou uma despesa sem ter chamado a ferramenta.
@@ -2947,6 +3005,7 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   registrar_conta_pagar: "financeiro",
   corrigir_conta_pagar: "financeiro",
   listar_contas_pagar: "financeiro",
+  vincular_recebimento_negocio: "financeiro",
   // Cotações de fornecedores ficam em Cadastros; a Dani manda e busca pelo WhatsApp (decisão do Marcos, 24/11).
   registrar_cotacao_fornecedor: "contatos",
   corrigir_cotacao_fornecedor: "contatos",
@@ -2956,7 +3015,7 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
 
 // Consulta financeira não vai no WhatsApp, que a Dani também usa (decisão do
 // Marcos de 2026-10-07): só no Telegram e no chat do CRM. Lançar pode.
-const FORA_DO_WHATSAPP = new Set(["listar_contas_pagar"]);
+const FORA_DO_WHATSAPP = new Set(["listar_contas_pagar", "vincular_recebimento_negocio"]);
 
 function ferramentasPermitidas(usuario: UsuarioAgente | null, canal: CanalAgente): Ferramenta[] {
   if (!usuario) return [];
@@ -3593,7 +3652,7 @@ export async function processarBotaoAgente(input: { identificador: string; usuar
   }
 
   const r =
-    pedido.tipo === "aviso-negocio" || pedido.tipo === "aviso-ignorar"
+    pedido.tipo === "aviso-negocio" || pedido.tipo === "aviso-ignorar" || pedido.tipo === "aviso-outro"
       ? await responderBotaoAviso(pedido, input.identificador)
       : pedido.tipo === "conta" || pedido.tipo === "conta-categoria" || pedido.tipo === "conta-centro" || pedido.tipo === "pagamento" || pedido.tipo === "pagamento-nao"
         ? await responderBotaoConta(pedido, input.identificador)

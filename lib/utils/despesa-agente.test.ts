@@ -13,6 +13,7 @@ import {
   pareceRespostaDeDespesa,
   resolverCategoria,
   resolverCentro,
+  resolverNegocio,
   resolverDataFalada,
   trechoDeclarado,
   valoresDoTexto,
@@ -237,6 +238,17 @@ describe("pedaços da regra", () => {
     expect(resolverCentro("obra do Arco-Íris", CENTROS, NEGOCIOS)).toMatchObject({ tipo: "NEGOCIO", id: "neg-arco" });
     expect(resolverCentro("condomínio bela vista", CENTROS, NEGOCIOS)).toMatchObject({ tipo: "NEGOCIO", id: "neg-bela" });
     expect(resolverCentro("obra", CENTROS, NEGOCIOS)).toBeNull();
+  });
+
+  it("resolverNegocio: só o que tiver mais palavras em comum, sem empate", () => {
+    const negocios = [
+      { id: "grama", titulo: "Grama Escola Tres de Maio", contatoNome: "Elisete Escola Grama sintética" },
+      { id: "tutui", titulo: "Kidplay Tutui Tres de Maio", contatoNome: "Luíza Redel" },
+      { id: "outra", titulo: "Grama Sintética SESI Panambi", contatoNome: null },
+    ];
+    expect(resolverNegocio("Grama Sintética Escola 3 de Maio", negocios)?.id).toBe("grama");
+    expect(resolverNegocio("Três de Maio", negocios)).toBeNull();
+    expect(resolverNegocio("xpto", negocios)).toBeNull();
   });
 
   it("fornecedorNaMensagem", () => {

@@ -187,9 +187,15 @@ export function resolverCentro(
   if (!texto?.trim()) return null;
   const geral = resolverCategoria(texto, centrosGerais);
   if (geral) return { tipo: "GERAL", id: geral.id, nome: geral.nome };
+  const negocio = resolverNegocio(texto, negocios);
+  return negocio ? { tipo: "NEGOCIO", id: negocio.id, nome: negocio.titulo } : null;
+}
+
+/** O negócio dito pelo título ou nome do cliente — só se um só tiver o maior número de palavras em comum. */
+export function resolverNegocio<T extends NegocioAgente>(texto: string, negocios: T[]): T | null {
   const doTexto = palavrasSignificativas(texto);
   if (doTexto.length === 0) return null;
-  let melhor: { n: NegocioAgente; pontos: number } | null = null;
+  let melhor: { n: T; pontos: number } | null = null;
   let empate = false;
   for (const n of negocios) {
     const doNegocio = palavrasSignificativas(`${n.titulo} ${n.contatoNome ?? ""}`);
@@ -202,7 +208,7 @@ export function resolverCentro(
       empate = true;
     }
   }
-  return melhor && !empate ? { tipo: "NEGOCIO", id: melhor.n.id, nome: melhor.n.titulo } : null;
+  return melhor && !empate ? melhor.n : null;
 }
 
 /**
@@ -210,7 +216,7 @@ export function resolverCentro(
  * o nome não bate com um só (ex.: "KidPlay e julho" — a transcrição errou
  * "Ijuí" — empata entre todos os "Kidplay ...").
  */
-export function negociosParecidos(texto: string, negocios: NegocioAgente[], limite = 4): NegocioAgente[] {
+export function negociosParecidos<T extends NegocioAgente>(texto: string, negocios: T[], limite = 4): T[] {
   const doTexto = palavrasSignificativas(texto);
   return negocios
     .map((n, ordem) => {

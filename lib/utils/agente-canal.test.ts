@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { canalDoIdentificador, dividirMensagem, emLinhas, lerBotao, paraHtmlTelegram, LIMITE_DADOS_BOTAO } from "./agente-canal";
+import { canalDoIdentificador, dividirMensagem, emLinhas, lerBotao, paraHtmlTelegram, whatsappDoUsuario, LIMITE_DADOS_BOTAO } from "./agente-canal";
 
 const DESPESA = "cmuyh8fgw0005l4061bgakzdi";
+
+describe("whatsappDoUsuario (\"manda pro meu WhatsApp\" pelo Telegram, 01/12/2026)", () => {
+  it("o número gravado no usuário, só dígitos", () => {
+    expect(whatsappDoUsuario({ whatsapp: { telefone: "+55 (55) 98437-0956" } })).toBe("5555984370956");
+    expect(whatsappDoUsuario({ whatsapp: { comandos: false, telefone: "5555984370956" } })).toBe("5555984370956");
+  });
+  it("sem número, ou sem o 55, não vale", () => {
+    expect(whatsappDoUsuario({})).toBeNull();
+    expect(whatsappDoUsuario(null)).toBeNull();
+    expect(whatsappDoUsuario({ whatsapp: { telefone: "55984370956" } })).toBeNull();
+    expect(whatsappDoUsuario({ whatsapp: { telefone: 5555984370956 } })).toBeNull();
+  });
+});
 
 describe("canalDoIdentificador", () => {
   it("telefone, Telegram e chat do CRM", () => {

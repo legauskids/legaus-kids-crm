@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { botoesDeEntrada, lerPushSicredi, negocioDoAviso, pareceMovimentacao } from "./push-sicredi";
+import { lerBotao } from "./agente-canal";
+import { botoesDeEntrada, lerPushSicredi, negocioDoAviso, pareceMovimentacao, parteDoNegocio, sugestoesDeEntrada } from "./push-sicredi";
 
 describe("lerPushSicredi", () => {
   it("Pix enviado, notificação completa (print do Marcos, 07/10/2026)", () => {
@@ -91,10 +92,17 @@ describe("lerPushSicredi", () => {
 });
 
 describe("botoesDeEntrada e negocioDoAviso", () => {
-  it("um negócio por linha, título longo cortado, e 'não é de negócio' no fim", () => {
+  it("um negócio por linha, título longo cortado, 'outro negócio' e 'não é de negócio' no fim", () => {
     const b = botoesDeEntrada("av1", [{ id: "n1", titulo: "Playground Escola Arco-Íris" }, { id: "n2", titulo: "x".repeat(60) }]);
-    expect(b.map((l) => l[0].dados)).toEqual(["an:av1:n1", "an:av1:n2", "ax:av1"]);
+    expect(b.map((l) => l[0].dados)).toEqual(["an:av1:n1", "an:av1:n2", "ao:av1", "ax:av1"]);
     expect(b[1][0].texto.length).toBe(48);
+    expect(lerBotao(b[2][0].dados)).toEqual({ tipo: "aviso-outro", avisoId: "av1" });
+  });
+  it("a parte do valor vai no botão sem passar do tamanho", () => {
+    const b = botoesDeEntrada("av1", [{ id: "n1", titulo: "Grama Escola Tres de Maio", parte: 50 }, { id: "n2", titulo: "y".repeat(60), parte: 30 }]);
+    expect(b[0][0].texto).toBe("Grama Escola Tres de Maio · 50%");
+    expect(b[1][0].texto.length).toBe(48);
+    expect(b[1][0].texto.endsWith("… · 30%")).toBe(true);
   });
   it("aviso respondido pré-seleciona o negócio da entrada do extrato", () => {
     const avisos = [
@@ -105,6 +113,39 @@ describe("botoesDeEntrada e negocioDoAviso", () => {
     expect(negocioDoAviso({ dia: "2026-10-07", valorCentavos: 650000, tipo: "ENTRADA" }, avisos)).toBe("perto");
     expect(negocioDoAviso({ dia: "2026-10-20", valorCentavos: 650000, tipo: "ENTRADA" }, avisos)).toBeNull();
     expect(negocioDoAviso({ dia: "2026-10-07", valorCentavos: 650000, tipo: "SAIDA" }, avisos)).toBeNull();
+  });
+});
+
+describe("sugestões de negócio pra entrada (caso de 01/12/2026)", () => {
+  it("parte redonda do valor do negócio, com até R$ 1 de diferença", () => {
+    expect(parteDoNegocio(254200, 508400)).toBe(50);
+    expect(parteDoNegocio(508400, 508400)).toBe(100);
+    expect(parteDoNegocio(597071, 1990238)).toBe(30);
+    expect(parteDoNegocio(597200, 1990238)).toBeNull();
+    expect(parteDoNegocio(254200, 0)).toBeNull();
+    expect(parteDoNegocio(600000, 500000)).toBeNull();
+  });
+  it("o negócio de que o Pix é metade aparece antes dos nomes parecidos com quem pagou", () => {
+    const negocios = [
+      { id: "ijui", titulo: "Kidplay Escola Ijuí", valorCentavos: 0, contatoNome: null },
+      { id: "sm", titulo: "Playground Santa Maria", valorCentavos: 0, contatoNome: null },
+      { id: "rosa", titulo: "Playground Praça Santa Rosa", valorCentavos: 2699900, contatoNome: null },
+      { id: "livramento", titulo: "Playground Santana do Livramento", valorCentavos: 1920238, contatoNome: null },
+      { id: "recente", titulo: "Brinquedos Gabriela Ibirubá", valorCentavos: 0, contatoNome: null },
+      { id: "tres-de-maio", titulo: "Grama Escola Tres de Maio", valorCentavos: 508400, contatoNome: "Elisete" },
+    ];
+    const s = sugestoesDeEntrada({ valorCentavos: 254200, pista: "Circulo De Pais E Mestres Da Escola Municipal De Educacao Infantil Santa Rita" }, negocios);
+    expect(s[0]).toEqual({ id: "tres-de-maio", titulo: "Grama Escola Tres de Maio", parte: 50 });
+    expect(s).toHaveLength(6);
+    expect(new Set(s.map((n) => n.id)).size).toBe(6);
+  });
+  it("mesmo valor vem primeiro; sem pista completa com os mais recentes", () => {
+    const negocios = [
+      { id: "a", titulo: "A", valorCentavos: 0, contatoNome: null },
+      { id: "b", titulo: "B", valorCentavos: 100000, contatoNome: null },
+      { id: "c", titulo: "C", valorCentavos: 50000, contatoNome: null },
+    ];
+    expect(sugestoesDeEntrada({ valorCentavos: 50000, pista: "" }, negocios).map((n) => [n.id, n.parte])).toEqual([["c", 100], ["b", 50], ["a", null]]);
   });
 });
 

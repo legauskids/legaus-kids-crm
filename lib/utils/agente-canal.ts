@@ -30,6 +30,7 @@ export const LIMITE_DADOS_BOTAO = 64;
  *   ca:<comandoId> / cx:<comandoId>   confirma / cancela a ação pendente do agente
  *   an:<avisoId>:<negocioId>          entrada do push: é desse negócio
  *   ax:<avisoId>                      entrada do push: não é de negócio
+ *   ao:<avisoId>                      entrada do push: é de outro negócio (o nome vem por texto ou áudio)
  * Contas a pagar (2026-11-23):
  *   cp:<acao>:<contaId>               ok confirmar · co corrigir · x descartar · ng é de um negócio
  *                                    vc ver categorias · vg ver centros · re mostrar de novo
@@ -53,6 +54,7 @@ export type PedidoBotao =
   | { tipo: "pendente"; confirmar: boolean; comandoId: string }
   | { tipo: "aviso-negocio"; avisoId: string; negocioId: string }
   | { tipo: "aviso-ignorar"; avisoId: string }
+  | { tipo: "aviso-outro"; avisoId: string }
   | { tipo: "conta"; acao: "ok" | "co" | "x" | "ng" | "vc" | "vg" | "re"; contaId: string }
   | { tipo: "conta-categoria"; contaId: string; prefixo: string }
   | { tipo: "conta-centro"; contaId: string; centroGeralId: string }
@@ -86,6 +88,8 @@ export function lerBotao(dados: string | null | undefined): PedidoBotao | null {
       return partes.length === 3 && ok(a, b) ? { tipo: "aviso-negocio", avisoId: a, negocioId: b } : null;
     case "ax":
       return partes.length === 2 && ok(a) ? { tipo: "aviso-ignorar", avisoId: a } : null;
+    case "ao":
+      return partes.length === 2 && ok(a) ? { tipo: "aviso-outro", avisoId: a } : null;
     case "cp":
       return partes.length === 3 && ACOES_CONTA.has(a) && ok(b) ? { tipo: "conta", acao: a as never, contaId: b } : null;
     case "cpc":
@@ -161,4 +165,15 @@ export function dividirMensagem(texto: string, limite = 4000): string[] {
 export function agenteLigado(canaisAgente: unknown, canal: CanalAgente): boolean {
   const config = (canaisAgente ?? {}) as Partial<Record<CanalAgente, { comandos?: boolean }>>;
   return config[canal]?.comandos !== false;
+}
+
+/**
+ * O WhatsApp pessoal do usuário (User.canaisAgente.whatsapp.telefone), pra
+ * "manda pro meu WhatsApp" pedido pelo Telegram ou pelo CRM, que não têm
+ * telefone (pedido do Marcos de 2026-12-01). Só dígitos, com o 55.
+ */
+export function whatsappDoUsuario(canaisAgente: unknown): string | null {
+  const telefone = ((canaisAgente ?? {}) as { whatsapp?: { telefone?: unknown } }).whatsapp?.telefone;
+  const digitos = typeof telefone === "string" ? telefone.replace(/\D/g, "") : "";
+  return digitos.length >= 12 ? digitos : null;
 }
