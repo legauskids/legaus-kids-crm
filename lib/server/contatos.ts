@@ -147,6 +147,7 @@ export function buscarContatoPorId(contatoId: string) {
 
 export type AtualizarContatoInput = {
   nome?: string;
+  tipo?: TipoContato;
   empresa?: string | null;
   tags?: string[];
   cnpj?: string | null;
@@ -207,6 +208,16 @@ export function criarContato(input: CriarContatoInput) {
       representanteLegalCpf: input.representanteLegalCpf || null,
     },
   });
+}
+
+/** O cadastro com esse CNPJ, gravado com ou sem pontuação. */
+export async function contatoPorCnpj(cnpj: string) {
+  const digitos = cnpj.replace(/\D/g, "");
+  if (digitos.length !== 14) return null;
+  const [achado] = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Contato" WHERE regexp_replace(COALESCE(cnpj, ''), '\\D', '', 'g') = ${digitos} ORDER BY "createdAt" LIMIT 1
+  `;
+  return achado ? prisma.contato.findUnique({ where: { id: achado.id }, select: { id: true, nome: true, tipo: true, cidade: true, uf: true } }) : null;
 }
 
 /** Quantos registros de cada tipo ainda apontam pro contato — usado pra decidir se dá pra apagar direto ou se precisa mesclar. */

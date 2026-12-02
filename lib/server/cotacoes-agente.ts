@@ -56,17 +56,31 @@ export type ItemPedido = {
   termosBusca?: string[] | null;
   /** Usar o preço desse fornecedor. */
   fornecedor?: string | null;
+  /** Só deste item (ex.: instalação sem markup = 1, sem imposto = 0). */
+  markup?: number | null;
+  impostoPercentual?: number | null;
 };
 
-type ItemCalculado = { nome: string; quantidade: number; custoUnitarioCentavos: number };
+type ItemCalculado = { nome: string; quantidade: number; custoUnitarioCentavos: number; markup?: number; impostoPercentual?: number };
+
+/** Markup é o multiplicador da planilha (1,9); "190%" vira 1,9. */
+function markupValido(v: number | null | undefined): number | undefined {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return undefined;
+  return v >= 10 ? v / 100 : v;
+}
+
+function impostoValido(v: number | null | undefined): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 100 ? v : undefined;
+}
 
 /** O custo do item: o informado, ou o da base (do fornecedor pedido, se tiver); sem nenhum, 0 = sem preço. */
 function calcularItem(p: ItemPedido, base: PrecoDaBase[], posicao: number, avisos: string[]): ItemCalculado | null {
   const nome = campoDeTexto(p.descricao)?.slice(0, 200);
   if (!nome) return null;
   const quantidade = typeof p.quantidade === "number" && Number.isFinite(p.quantidade) && p.quantidade > 0 ? p.quantidade : 1;
+  const proprios = { markup: markupValido(p.markup), impostoPercentual: impostoValido(p.impostoPercentual) };
   if (typeof p.custoUnitario === "number" && Number.isFinite(p.custoUnitario) && p.custoUnitario > 0) {
-    return { nome, quantidade, custoUnitarioCentavos: Math.round(p.custoUnitario * 100) };
+    return { nome, quantidade, custoUnitarioCentavos: Math.round(p.custoUnitario * 100), ...proprios };
   }
   const termos = [nome, ...(p.termosBusca ?? []).filter((t) => typeof t === "string" && t.trim())];
   let preco = escolherPreco(termos, base, p.fornecedor);
@@ -77,7 +91,7 @@ function calcularItem(p: ItemPedido, base: PrecoDaBase[], posicao: number, aviso
   if (preco && !mesmaUnidade(preco.unidade, p.unidade)) {
     avisos.push(`Item ${posicao}: o preço da base é por ${preco.unidade}, e a quantidade pedida está em ${p.unidade} — confira.`);
   }
-  return { nome, quantidade, custoUnitarioCentavos: preco?.precoUnitarioCentavos ?? 0 };
+  return { nome, quantidade, custoUnitarioCentavos: preco?.precoUnitarioCentavos ?? 0, ...proprios };
 }
 
 const INCLUIR_ITENS = { itens: { orderBy: { ordem: "asc" } } } satisfies Prisma.CotacaoInclude;
@@ -104,15 +118,15 @@ export async function criarCotacaoDoAgente(input: {
   const avisos: string[] = [];
   const itens = input.itens.map((p, n) => calcularItem(p, base, n + 1, avisos)).filter((i): i is ItemCalculado => i !== null);
   if (!itens.length) return { mensagem: "Não entendi os itens da cotação. Me diga cada produto com a quantidade (ex.: 50 m² de piso emborrachado 15mm).", cotacaoId: null };
-  const markup = typeof input.markup === "number" && input.markup > 0 ? input.markup : MARKUP_PADRAO;
-  const impostoPercentual = typeof input.impostoPercentual === "number" && input.impostoPercentual >= 0 ? input.impostoPercentual : IMPOSTO_PADRAO;
+  const markup = markupValido(input.markup) ?? MARKUP_PADRAO;
+  const impostoPercentual = impostoValido(input.impostoPercentual) ?? IMPOSTO_PADRAO;
   const cotacao = await prisma.cotacao.create({
     data: {
       tipo: "OUTROS",
       titulo: campoDeTexto(input.titulo)?.slice(0, 200) || "Cotação do agente",
       maoDeObra: [],
       criadoPorId: input.usuarioId,
-      itens: { create: itens.map((i, ordem) => ({ ...i, secao: SECAO_DO_AGENTE, ordem, markup, impostoPercentual })) },
+      itens: { create: itens.map((i, ordem) => ({ ...i, secao: SECAO_DO_AGENTE, ordem, markup: i.markup ?? markup, impostoPercentual: i.impostoPercentual ?? impostoPercentual })) },
     },
     include: INCLUIR_ITENS,
   });
@@ -137,6 +151,8 @@ export type MudancaDeItem = {
   quantidade?: number | null;
   descricao?: string | null;
   remover?: boolean | null;
+  markup?: number | null;
+  impostoPercentual?: number | null;
 };
 
 /** "O item 2 custa 45", "tira o 3", "põe mais 2 bancos", "markup 2": muda e devolve o resumo atualizado. Só na cotação do modo por item. */
@@ -158,8 +174,8 @@ export async function ajustarCotacaoDoAgente(input: {
   const avisos: string[] = [];
   const markupAtual = cotacao.itens[0]?.markup ?? MARKUP_PADRAO;
   const impostoAtual = cotacao.itens[0]?.impostoPercentual ?? IMPOSTO_PADRAO;
-  const markup = typeof input.markup === "number" && input.markup > 0 ? input.markup : null;
-  const impostoPercentual = typeof input.impostoPercentual === "number" && input.impostoPercentual >= 0 ? input.impostoPercentual : null;
+  const markup = markupValido(input.markup) ?? null;
+  const impostoPercentual = impostoValido(input.impostoPercentual) ?? null;
 
   await prisma.$transaction(async (tx) => {
     for (const m of input.itens ?? []) {
@@ -181,6 +197,10 @@ export async function ajustarCotacaoDoAgente(input: {
       }
       if (typeof m.custoUnitario === "number" && Number.isFinite(m.custoUnitario) && m.custoUnitario >= 0) dados.custoUnitarioCentavos = Math.round(m.custoUnitario * 100);
       if (typeof m.quantidade === "number" && Number.isFinite(m.quantidade) && m.quantidade > 0) dados.quantidade = m.quantidade;
+      const markupDoItem = markupValido(m.markup);
+      const impostoDoItem = impostoValido(m.impostoPercentual);
+      if (markupDoItem !== undefined) dados.markup = markupDoItem;
+      if (impostoDoItem !== undefined) dados.impostoPercentual = impostoDoItem;
       if (Object.keys(dados).length) await tx.cotacaoItem.update({ where: { id: atual.id }, data: dados });
     }
     const novos = (input.adicionarItens ?? [])
@@ -189,7 +209,7 @@ export async function ajustarCotacaoDoAgente(input: {
     const ordem = Math.max(-1, ...cotacao.itens.map((i) => i.ordem)) + 1;
     if (novos.length) {
       await tx.cotacaoItem.createMany({
-        data: novos.map((i, n) => ({ ...i, cotacaoId: cotacao.id, secao: SECAO_DO_AGENTE, ordem: ordem + n, markup: markup ?? markupAtual, impostoPercentual: impostoPercentual ?? impostoAtual })),
+        data: novos.map((i, n) => ({ ...i, cotacaoId: cotacao.id, secao: SECAO_DO_AGENTE, ordem: ordem + n, markup: i.markup ?? markup ?? markupAtual, impostoPercentual: i.impostoPercentual ?? impostoPercentual ?? impostoAtual })),
       });
     }
     if (markup !== null || impostoPercentual !== null) {

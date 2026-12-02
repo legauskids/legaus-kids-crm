@@ -14,6 +14,12 @@ function normalizarCnpj(cnpj: string): string {
   return cnpj.replace(/\D/g, "");
 }
 
+/** "03775159028348" -> "03.775.159/0283-48" (como a tela grava). */
+export function formatarCnpj(cnpj: string): string {
+  const d = normalizarCnpj(cnpj);
+  return d.length === 14 ? `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}` : cnpj;
+}
+
 /**
  * Busca dados públicos de uma empresa pelo CNPJ via BrasilAPI (gratuita, sem
  * chave). Usado no cadastro de cliente/fornecedor pessoa jurídica pra

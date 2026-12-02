@@ -1,7 +1,8 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@/lib/db";
-import { criarContato, atualizarContato, excluirContato, mesclarContatos } from "@/lib/server/contatos";
+import { criarContato, atualizarContato, contatoPorCnpj, excluirContato, mesclarContatos } from "@/lib/server/contatos";
+import { buscarDadosCnpj, formatarCnpj, type DadosCnpj } from "@/lib/server/cnpj";
 import {
   salvarOrcamento,
   buscarOrcamentoPorId,
@@ -31,7 +32,9 @@ import {
   renomearNegocio,
   marcarNegocioPerdido,
   adicionarNotaHistorico,
+  excluirNegocio,
 } from "@/lib/server/negocios";
+import { criarCentroCusto } from "@/lib/server/centros-custo";
 import { encontrarOuCriarConversaPorTelefone, registrarMensagem, criarMensagemAgendada } from "@/lib/server/conversas";
 import { gerarSugestaoResposta } from "@/lib/server/agente-atendimento";
 import { enviarEmail, emailConfigurado } from "@/lib/server/email";
@@ -309,6 +312,8 @@ const PROPRIEDADES_ITEM_PEDIDO = {
   termosBusca: { type: "array", items: { type: "string" }, description: "1 a 3 outros jeitos de escrever o produto, pra achar na base." },
   custoUnitario: { type: "number", description: "Custo unitário em reais — SÓ se a pessoa disse." },
   fornecedor: { type: "string", description: "Só se pediram o preço de um fornecedor." },
+  markup: { type: "number", description: "Só deste item: multiplicador da planilha (1,9; '190%' = 1,9; sem markup = 1)." },
+  impostoPercentual: { type: "number", description: "Só deste item, em % (sem imposto = 0)." },
 };
 
 function itensPedidosDosArgs(v: unknown): ItemPedido[] {
@@ -324,6 +329,8 @@ function itensPedidosDosArgs(v: unknown): ItemPedido[] {
         custoUnitario: numeroDoModelo(x.custoUnitario),
         termosBusca: Array.isArray(x.termosBusca) ? x.termosBusca.filter((t): t is string => typeof t === "string") : null,
         fornecedor: typeof x.fornecedor === "string" ? x.fornecedor : null,
+        markup: numeroDoModelo(x.markup),
+        impostoPercentual: numeroDoModelo(x.impostoPercentual),
       },
     ];
   });
@@ -401,6 +408,28 @@ async function resolverPorBusca(
   if (ids.length === 0) return null;
   if (ids.length === 1) return { id: ids[0] };
   return { ambiguo: true, ids };
+}
+
+/** Negócio pelo id ou pelo título; com vários parecidos, vale o de título igual ao dito. */
+async function negocioDaBusca(negocioId?: string, tituloBusca?: string): Promise<{ id: string } | { ambiguo: true; ids: string[] } | null> {
+  const r = await resolverPorBusca(negocioId, tituloBusca, buscarNegociosSimilarIds);
+  if (!r || !("ambiguo" in r) || !tituloBusca?.trim()) return r;
+  const iguais = await prisma.negocio.findMany({ where: { id: { in: r.ids }, titulo: { equals: tituloBusca.trim(), mode: "insensitive" } }, select: { id: true } });
+  return iguais.length === 1 ? { id: iguais[0].id } : r;
+}
+
+/**
+ * Ação sensível sobre um negócio: o negócio tem que estar claro ANTES de
+ * pedir confirmação — senão o "sim" achava dois parecidos e dava erro (visto
+ * no teste de 01/12 com "excluir negócio").
+ */
+async function validarNegocioClaro(args: ArgsFerramenta): Promise<string | null> {
+  const a = args as { negocioId?: string; tituloBusca?: string };
+  const r = await negocioDaBusca(a.negocioId, a.tituloBusca);
+  if (!r) return `Não achei nenhum negócio parecido com "${a.tituloBusca ?? ""}".`;
+  if (!("ambiguo" in r)) return null;
+  const opcoes = await prisma.negocio.findMany({ where: { id: { in: r.ids } }, select: { id: true, titulo: true } });
+  return `Achei mais de um negócio parecido: ${opcoes.map((o) => `"${o.titulo}" (negocioId ${o.id})`).join("; ")}. Chame de novo com o negocioId do certo — se não der pra saber qual, pergunte (sem mostrar o id).`;
 }
 
 /** Usado pelas ferramentas de card de produto — aceita IDs já conhecidos ou um termo de busca livre. */
@@ -676,27 +705,48 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "criar_cliente",
-    description: "Cria um cliente novo, quando o comando menciona um cliente que ainda não existe no cadastro.",
+    description:
+      "Cria um cadastro novo — cliente (padrão), fornecedor ou contato — quando ainda não existe. Com CNPJ, os dados da empresa (razão social, nome fantasia, endereço, cidade, UF, CEP, telefone) vêm da Receita sozinhos: \"cadastra esse CNPJ\" basta o CNPJ, sem pedir o nome. Se o CNPJ ou o telefone já estiverem cadastrados, não cria outro e diz qual é.",
     input_schema: {
       type: "object",
       properties: {
-        nome: { type: "string" },
+        nome: { type: "string", description: "Opcional com CNPJ (aí vem a razão social)" },
+        tipo: { type: "string", enum: ["CLIENTE", "FORNECEDOR", "CONTATO"], description: "Padrão CLIENTE" },
+        cnpj: { type: "string", description: "Copie os dígitos como vieram" },
         telefone: {
           type: "string",
           description:
             "Com DDD, opcional. Copie os dígitos EXATAMENTE como o usuário mandou (pode incluir DDI, espaços, hífen — são limpos automaticamente). Nunca redigite/reformate/complete de memória: um dígito a mais ou a menos manda a mensagem pro número errado.",
         },
+        email: { type: "string" },
+        empresa: { type: "string" },
       },
-      required: ["nome"],
     },
     async executar(args) {
-      const { nome, telefone } = args as { nome: string; telefone?: string };
+      const a = args as { nome?: string; tipo?: "CLIENTE" | "FORNECEDOR" | "CONTATO"; cnpj?: string; telefone?: string; email?: string; empresa?: string };
+      const tipo = a.tipo === "FORNECEDOR" || a.tipo === "CONTATO" ? a.tipo : "CLIENTE";
+      const avisos: string[] = [];
+      let dadosCnpj: DadosCnpj | null = null;
+      if (a.cnpj) {
+        if (a.cnpj.replace(/\D/g, "").length !== 14) throw new Error("CNPJ inválido — precisa ter 14 dígitos.");
+        const existente = await contatoPorCnpj(a.cnpj);
+        if (existente) return { jaExiste: true, cadastro: existente, aviso: "Esse CNPJ já está cadastrado — não criei outro. Use atualizar_cliente nele se precisar mudar algo." };
+        try {
+          dadosCnpj = await buscarDadosCnpj(a.cnpj);
+        } catch (erro) {
+          if (!a.nome) throw erro;
+          avisos.push(`Não consegui consultar o CNPJ (${erro instanceof Error ? erro.message : "erro"}) — cadastrei só com o que você disse.`);
+        }
+      }
+      // Como na tela: o nome é a razão social (o nome fantasia de filial vem "DIRECAO GERAL").
+      const nome = a.nome?.trim() || dadosCnpj?.razaoSocial;
+      if (!nome) throw new Error("Diga o nome ou o CNPJ do cadastro.");
       // O mesmo número pode estar gravado em outro formato (com/sem 55, com/sem
       // o 9 — o do WhatsApp vem sem o 9), e aí o índice único do telefone não
       // pega: sem essa checagem, "cadastra esse como lead" num número colado
       // criava um segundo cadastro da mesma pessoa.
-      if (telefone) {
-        const existentes = await buscarClientesPorTelefone(telefone, 3);
+      if (a.telefone) {
+        const existentes = await buscarClientesPorTelefone(a.telefone, 3);
         if (existentes.length > 0) {
           return {
             jaExiste: true,
@@ -705,14 +755,46 @@ const FERRAMENTAS: Ferramenta[] = [
           };
         }
       }
-      const contato = await criarContato({ nome, telefone: telefone || null, tipo: "CLIENTE" });
-      return { id: contato.id, nome: contato.nome };
+      // O telefone da Receita só entra se ninguém mais tiver (telefone é único).
+      let telefone = a.telefone || null;
+      if (!telefone && dadosCnpj?.telefone && (await buscarClientesPorTelefone(dadosCnpj.telefone, 1)).length === 0) telefone = dadosCnpj.telefone;
+      const contato = await criarContato({
+        nome,
+        telefone,
+        tipo,
+        email: a.email || null,
+        empresa: a.empresa || null,
+        cnpj: a.cnpj ? formatarCnpj(a.cnpj) : null,
+        razaoSocial: dadosCnpj?.razaoSocial ?? null,
+        endereco: dadosCnpj?.endereco || null,
+        cidade: dadosCnpj?.cidade || null,
+        uf: dadosCnpj?.uf || null,
+        cep: dadosCnpj?.cep || null,
+      });
+      return {
+        id: contato.id,
+        nome: contato.nome,
+        tipo,
+        ...(dadosCnpj ? { razaoSocial: dadosCnpj.razaoSocial, nomeFantasia: dadosCnpj.nomeFantasia, endereco: dadosCnpj.endereco, cidade: `${dadosCnpj.cidade}/${dadosCnpj.uf}`, telefone: contato.telefone ? telefoneLegivel(contato.telefone) : null } : {}),
+        ...(avisos.length ? { avisos } : {}),
+      };
+    },
+  },
+  {
+    name: "consultar_cnpj",
+    description:
+      "Consulta um CNPJ na Receita (razão social, nome fantasia, endereço, cidade, UF, CEP, telefone) e diz se já tem cadastro no CRM com ele. Pra cadastrar, use criar_cliente com o cnpj (já consulta sozinha); pra completar um cadastro existente, atualizar_cliente com preencherPeloCnpj.",
+    input_schema: { type: "object", properties: { cnpj: { type: "string" } }, required: ["cnpj"] },
+    async executar(args) {
+      const cnpj = String(args.cnpj ?? "");
+      const [dados, cadastro] = await Promise.all([buscarDadosCnpj(cnpj), contatoPorCnpj(cnpj)]);
+      return { cnpj: formatarCnpj(cnpj), ...dados, cadastroNoCrm: cadastro ?? "nenhum" };
     },
   },
   {
     name: "atualizar_cliente",
     description:
-      "Edita os dados de um cliente já cadastrado (nome, telefone, e-mail, empresa, CNPJ, razão social, endereço, representante legal). Informe clienteId (se já souber) ou nomeBusca. Só os campos passados são alterados. O nome e CPF do representante legal e a razão social/CNPJ/endereço são exigidos antes de marcar um negócio desse cliente como Ganho (pro contrato).",
+      "Edita os dados de um cadastro (cliente, fornecedor ou contato): nome, telefone, e-mail, empresa, CNPJ, razão social, endereço, representante legal, tipo; preencherPeloCnpj completa razão social e endereço com os dados da Receita. Informe clienteId (se já souber) ou nomeBusca. Só os campos passados são alterados. O nome e CPF do representante legal e a razão social/CNPJ/endereço são exigidos antes de marcar um negócio desse cliente como Ganho (pro contrato).",
     input_schema: {
       type: "object",
       properties: {
@@ -734,10 +816,14 @@ const FERRAMENTAS: Ferramenta[] = [
         novoCep: { type: "string" },
         novoRepresentanteLegalNome: { type: "string", description: "Nome de quem assina pela empresa cliente" },
         novoRepresentanteLegalCpf: { type: "string", description: "CPF de quem assina pela empresa cliente" },
+        novoTipo: { type: "string", enum: ["CLIENTE", "FORNECEDOR", "CONTATO"] },
+        preencherPeloCnpj: { type: "boolean", description: "true pra completar razão social, endereço, cidade, UF e CEP com os dados da Receita (do novoCnpj ou do CNPJ já cadastrado)" },
       },
     },
     async executar(args) {
       const a = args as {
+        novoTipo?: "CLIENTE" | "FORNECEDOR" | "CONTATO";
+        preencherPeloCnpj?: boolean;
         clienteId?: string;
         nomeBusca?: string;
         novoNome?: string;
@@ -761,17 +847,33 @@ const FERRAMENTAS: Ferramenta[] = [
         const opcoes = await prisma.contato.findMany({ where: { id: { in: resolvido.ids } }, select: { id: true, nome: true } });
         return { ambiguo: true, opcoes };
       }
+      // "Completa o cadastro pelo CNPJ": só o que não veio no pedido nem está preenchido.
+      let receita: Partial<DadosCnpj> = {};
+      if (a.preencherPeloCnpj) {
+        const atual = await prisma.contato.findUniqueOrThrow({ where: { id: resolvido.id }, select: { cnpj: true, razaoSocial: true, endereco: true, cidade: true, uf: true, cep: true } });
+        const cnpj = a.novoCnpj || atual.cnpj;
+        if (!cnpj) throw new Error("Esse cadastro não tem CNPJ — me diga o CNPJ.");
+        const d = await buscarDadosCnpj(cnpj);
+        receita = {
+          razaoSocial: atual.razaoSocial ? undefined : d.razaoSocial,
+          endereco: atual.endereco ? undefined : d.endereco,
+          cidade: atual.cidade ? undefined : d.cidade,
+          uf: atual.uf ? undefined : d.uf,
+          cep: atual.cep ? undefined : d.cep,
+        };
+      }
       const atualizado = await atualizarContato(resolvido.id, {
+        ...(a.novoTipo ? { tipo: a.novoTipo } : {}),
         nome: a.novoNome,
         telefone: a.novoTelefone,
         email: a.novoEmail,
         empresa: a.novaEmpresa,
-        cnpj: a.novoCnpj,
-        razaoSocial: a.novaRazaoSocial,
-        endereco: a.novoEndereco,
-        cidade: a.novaCidade,
-        uf: a.novoUf,
-        cep: a.novoCep,
+        cnpj: a.novoCnpj ? formatarCnpj(a.novoCnpj) : undefined,
+        razaoSocial: a.novaRazaoSocial ?? receita.razaoSocial,
+        endereco: a.novoEndereco ?? receita.endereco,
+        cidade: a.novaCidade ?? receita.cidade,
+        uf: a.novoUf ?? receita.uf,
+        cep: a.novoCep ?? receita.cep,
         representanteLegalNome: a.novoRepresentanteLegalNome,
         representanteLegalCpf: a.novoRepresentanteLegalCpf,
       });
@@ -1313,7 +1415,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "atualizar_orcamento",
     description:
-      "Edita um orçamento já existente: adiciona itens, remove itens pelo nome, muda o desconto ou as observações. Informe orcamentoId ou numero. Só passe os campos que quer mudar — os itens existentes que não forem removidos continuam no orçamento.",
+      "Edita um orçamento já existente: adiciona itens, remove itens pelo nome, muda o desconto ou as observações, TROCA O CLIENTE (novoClienteBusca/novoClienteId) ou o NEGÓCIO (novoNegocioBusca/novoNegocioId; \"nenhum\" tira). Informe orcamentoId ou numero — um orçamento por chamada (pra dois, duas chamadas). Só passe os campos que quer mudar — os itens existentes que não forem removidos continuam no orçamento.",
     input_schema: {
       type: "object",
       properties: {
@@ -1334,6 +1436,10 @@ const FERRAMENTAS: Ferramenta[] = [
         removerItensComNome: { type: "array", items: { type: "string" }, description: "Nome (ou parte do nome) de cada item a remover" },
         novoDesconto: { type: "number", description: "Novo valor de desconto em reais, substitui o atual" },
         novasObservacoes: { type: "string" },
+        novoClienteId: { type: "string" },
+        novoClienteBusca: { type: "string", description: "Nome do cliente que passa a ser o do orçamento" },
+        novoNegocioId: { type: "string" },
+        novoNegocioBusca: { type: "string", description: "Título do negócio do orçamento; \"nenhum\" pra tirar" },
       },
     },
     async executar(args, { usuarioId }) {
@@ -1344,9 +1450,36 @@ const FERRAMENTAS: Ferramenta[] = [
         removerItensComNome?: string[];
         novoDesconto?: number;
         novasObservacoes?: string;
+        novoClienteId?: string;
+        novoClienteBusca?: string;
+        novoNegocioId?: string;
+        novoNegocioBusca?: string;
       };
       const orcamento = await resolverOrcamento(a);
       if (!orcamento) throw new Error("Orçamento não encontrado.");
+
+      let contatoId = orcamento.contatoId;
+      if (a.novoClienteId || a.novoClienteBusca) {
+        const cliente = await resolverPorBusca(a.novoClienteId, a.novoClienteBusca, (t) => buscarClientesSimilar(t, 5).then((c) => c.map((x) => x.id)));
+        if (!cliente) throw new Error(`Não achei nenhum cliente parecido com "${a.novoClienteBusca}" — cadastre com criar_cliente antes.`);
+        if ("ambiguo" in cliente) {
+          const opcoes = await prisma.contato.findMany({ where: { id: { in: cliente.ids } }, select: { id: true, nome: true } });
+          return { clienteAmbiguo: true, opcoes };
+        }
+        contatoId = cliente.id;
+      }
+      let negocioId: string | null | undefined;
+      if (a.novoNegocioBusca && /^(nenhum|sem neg[oó]cio)$/i.test(a.novoNegocioBusca.trim())) {
+        negocioId = null;
+      } else if (a.novoNegocioId || a.novoNegocioBusca) {
+        const negocio = await resolverPorBusca(a.novoNegocioId, a.novoNegocioBusca, buscarNegociosSimilarIds);
+        if (!negocio) throw new Error(`Não achei nenhum negócio parecido com "${a.novoNegocioBusca}".`);
+        if ("ambiguo" in negocio) {
+          const opcoes = await prisma.negocio.findMany({ where: { id: { in: negocio.ids } }, select: { id: true, titulo: true } });
+          return { negocioAmbiguo: true, opcoes };
+        }
+        negocioId = negocio.id;
+      }
 
       let itensFinais = orcamento.itens.map((i) => ({
         produtoId: i.produtoId,
@@ -1390,10 +1523,13 @@ const FERRAMENTAS: Ferramenta[] = [
       const descontoCentavos = a.novoDesconto != null ? reaisParaCentavos(a.novoDesconto) : orcamento.descontoCentavos;
       const atualizado = await salvarOrcamento({
         orcamentoId: orcamento.id,
-        contatoId: orcamento.contatoId,
+        contatoId,
         responsavelId: usuarioId,
         observacoes: a.novasObservacoes !== undefined ? a.novasObservacoes : orcamento.observacoes,
         descontoCentavos,
+        // Sem isso a validade voltava pra 15 dias a cada edição pelo agente.
+        validadeDias: orcamento.validadeDias,
+        negocioId,
         itens: itensFinais,
       });
       const total = calcularTotalCentavos(itensFinais, descontoCentavos);
@@ -1901,6 +2037,7 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "marcar_negocio_perdido",
+    validar: validarNegocioClaro,
     description: "Marca um negócio como perdido, com motivo. Ação sensível — sempre pede confirmação antes.",
     input_schema: {
       type: "object",
@@ -1914,18 +2051,51 @@ const FERRAMENTAS: Ferramenta[] = [
     sensivel: true,
     async descreverAcao(args) {
       const a = args as { negocioId?: string; tituloBusca?: string; motivo: string };
-      const resolvido = await resolverPorBusca(a.negocioId, a.tituloBusca, buscarNegociosSimilarIds);
+      const resolvido = await negocioDaBusca(a.negocioId, a.tituloBusca);
       if (!resolvido || "ambiguo" in resolvido) return "negócio não encontrado com clareza";
       const negocio = await prisma.negocio.findUnique({ where: { id: resolvido.id }, select: { titulo: true } });
       return `marcar o negócio "${negocio?.titulo ?? resolvido.id}" como perdido (motivo: ${a.motivo})`;
     },
     async executar(args) {
       const a = args as { negocioId?: string; tituloBusca?: string; motivo: string };
-      const resolvido = await resolverPorBusca(a.negocioId, a.tituloBusca, buscarNegociosSimilarIds);
+      const resolvido = await negocioDaBusca(a.negocioId, a.tituloBusca);
       if (!resolvido) throw new Error(`Não achei nenhum negócio parecido com "${a.tituloBusca}".`);
       if ("ambiguo" in resolvido) throw new Error("Achei mais de um negócio parecido — preciso do ID exato.");
       await marcarNegocioPerdido(resolvido.id, a.motivo);
       return { id: resolvido.id, perdido: true };
+    },
+  },
+  {
+    name: "excluir_negocio",
+    validar: validarNegocioClaro,
+    description:
+      "Exclui um negócio (duplicado, criado por engano) — some do funil, mas fica guardado com o motivo, como a exclusão pela tela. Não é perder o negócio (pra isso, marcar_negocio_perdido). Tarefas e orçamentos dele continuam existindo. Ação sensível — sempre pede confirmação antes.",
+    input_schema: {
+      type: "object",
+      properties: {
+        negocioId: { type: "string" },
+        tituloBusca: { type: "string" },
+        motivo: { type: "string", description: "Ex.: duplicado de Brinquedos Gabriela Ibirubá" },
+      },
+      required: ["motivo"],
+    },
+    sensivel: true,
+    async descreverAcao(args) {
+      const a = args as { negocioId?: string; tituloBusca?: string; motivo: string };
+      const resolvido = await negocioDaBusca(a.negocioId, a.tituloBusca);
+      if (!resolvido || "ambiguo" in resolvido) return "negócio não encontrado com clareza";
+      const negocio = await prisma.negocio.findUnique({ where: { id: resolvido.id }, select: { titulo: true, contato: { select: { nome: true } } } });
+      return `excluir o negócio "${negocio?.titulo ?? resolvido.id}"${negocio?.contato ? ` (${negocio.contato.nome})` : ""} — motivo: ${a.motivo}`;
+    },
+    async executar(args, ctx) {
+      const a = args as { negocioId?: string; tituloBusca?: string; motivo: string };
+      const resolvido = await negocioDaBusca(a.negocioId, a.tituloBusca);
+      if (!resolvido) throw new Error(`Não achei nenhum negócio parecido com "${a.tituloBusca}".`);
+      if ("ambiguo" in resolvido) throw new Error("Achei mais de um negócio parecido — preciso do ID exato (use buscar_negocios).");
+      const motivo = a.motivo.trim();
+      if (motivo.length < 3) throw new Error("Diga o motivo da exclusão.");
+      await excluirNegocio(resolvido.id, motivo, ctx.usuarioId);
+      return { id: resolvido.id, excluido: true };
     },
   },
   {
@@ -2035,7 +2205,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "atualizar_tarefa",
     description:
-      "Edita título, descrição, prazo, status, categoria de compromisso ou link de uma tarefa já existente. Informe tarefaId ou tituloBusca. Concluir (novoStatus CONCLUIDA) já conta no compromisso da categoria.",
+      "Edita título, descrição, prazo, status, categoria de compromisso, link ou o NEGÓCIO de uma tarefa já existente (novoNegocioBusca/novoNegocioId liga a outro negócio; \"nenhum\" tira). Informe tarefaId ou tituloBusca. Concluir (novoStatus CONCLUIDA) já conta no compromisso da categoria.",
     input_schema: {
       type: "object",
       properties: {
@@ -2048,10 +2218,14 @@ const FERRAMENTAS: Ferramenta[] = [
         novoPrazoDias: { type: "integer", description: "Alternativa a novaDataHora — em quantos dias a partir de hoje" },
         novaCategoria: { type: "string", description: "Categoria de compromisso (nome aproximado) ou 'nenhuma' pra tirar" },
         novoLink: { type: "string", description: "Link (ex.: da postagem)" },
+        novoNegocioId: { type: "string" },
+        novoNegocioBusca: { type: "string", description: "Título do negócio pra ligar a tarefa; \"nenhum\" pra desligar" },
       },
     },
     async executar(args) {
       const a = args as {
+        novoNegocioId?: string;
+        novoNegocioBusca?: string;
         tarefaId?: string;
         tituloBusca?: string;
         novoTitulo?: string;
@@ -2070,6 +2244,18 @@ const FERRAMENTAS: Ferramenta[] = [
         return { ambiguo: true, opcoes: opcoes.map((o) => ({ id: o.id, titulo: o.titulo, prazo: o.prazo.toLocaleDateString("pt-BR") })) };
       }
       const atual = await prisma.tarefa.findUniqueOrThrow({ where: { id: resolvido.id } });
+      let negocioId = atual.negocioId;
+      if (a.novoNegocioBusca && /^(nenhum|sem neg[oó]cio)$/i.test(a.novoNegocioBusca.trim())) {
+        negocioId = null;
+      } else if (a.novoNegocioId || a.novoNegocioBusca) {
+        const negocio = await resolverPorBusca(a.novoNegocioId, a.novoNegocioBusca, buscarNegociosSimilarIds);
+        if (!negocio) throw new Error(`Não achei nenhum negócio parecido com "${a.novoNegocioBusca}".`);
+        if ("ambiguo" in negocio) {
+          const opcoes = await prisma.negocio.findMany({ where: { id: { in: negocio.ids } }, select: { id: true, titulo: true } });
+          return { negocioAmbiguo: true, opcoes };
+        }
+        negocioId = negocio.id;
+      }
       let novoPrazo = atual.prazo;
       if (a.novaDataHora) {
         novoPrazo = parseDataHoraBrasilia(a.novaDataHora);
@@ -2079,7 +2265,7 @@ const FERRAMENTAS: Ferramenta[] = [
       }
       await atualizarTarefa(resolvido.id, {
         titulo: a.novoTitulo || atual.titulo,
-        negocioId: atual.negocioId,
+        negocioId,
         responsavelId: atual.responsavelId,
         prazo: novoPrazo,
         descricao: a.novaDescricao !== undefined ? a.novaDescricao : atual.descricao,
@@ -2135,7 +2321,7 @@ const FERRAMENTAS: Ferramenta[] = [
       properties: {
         titulo: { type: "string", description: "Nome curto: obra/cliente e o que é (ex.: Playground Escola Arco-Íris)" },
         itens: { type: "array", items: { type: "object", properties: PROPRIEDADES_ITEM_PEDIDO, required: ["descricao"] } },
-        markup: { type: "number", description: "Multiplicador do preço de venda; padrão 1,9" },
+        markup: { type: "number", description: "Multiplicador do preço de venda, como na planilha; padrão 1,9 ('190%' = 1,9)" },
         impostoPercentual: { type: "number", description: "Imposto sobre a venda em %; padrão 7" },
         enviarNoMeuWhatsapp: { type: "boolean" },
       },
@@ -2171,6 +2357,8 @@ const FERRAMENTAS: Ferramenta[] = [
               quantidade: { type: "number" },
               descricao: { type: "string", description: "Outro produto no lugar" },
               remover: { type: "boolean" },
+              markup: { type: "number", description: "Só deste item (multiplicador; sem markup = 1)" },
+              impostoPercentual: { type: "number", description: "Só deste item, em % (sem imposto = 0)" },
             },
             required: ["item"],
           },
@@ -2188,7 +2376,17 @@ const FERRAMENTAS: Ferramenta[] = [
         ? args.itens.flatMap((m: unknown) => {
             const x = (m ?? {}) as Record<string, unknown>;
             if (typeof x.item !== "number") return [];
-            return [{ item: x.item, custoUnitario: numeroDoModelo(x.custoUnitario), quantidade: numeroDoModelo(x.quantidade), descricao: typeof x.descricao === "string" ? x.descricao : null, remover: x.remover === true }];
+            return [
+              {
+                item: x.item,
+                custoUnitario: numeroDoModelo(x.custoUnitario),
+                quantidade: numeroDoModelo(x.quantidade),
+                descricao: typeof x.descricao === "string" ? x.descricao : null,
+                remover: x.remover === true,
+                markup: numeroDoModelo(x.markup),
+                impostoPercentual: numeroDoModelo(x.impostoPercentual),
+              },
+            ];
           })
         : [];
       const r = await ajustarCotacaoDoAgente({
@@ -2897,6 +3095,28 @@ const FERRAMENTAS: Ferramenta[] = [
     },
   },
   {
+    name: "criar_categoria_despesa",
+    description:
+      "Cria uma CATEGORIA nova do financeiro (a natureza do gasto ou da receita — a lista de categorias de despesas e contas a pagar), quando pedirem (\"cria a categoria Passivos\") ou quando nenhuma da lista servir e a pessoa concordar. Palavras-chave ajudam a sugerir a categoria sozinha depois. Depois de criar, já dá pra usar no lançamento.",
+    input_schema: {
+      type: "object",
+      properties: {
+        nome: { type: "string" },
+        tipo: { type: "string", enum: ["DESPESA", "RECEITA"], description: "Padrão DESPESA" },
+        palavrasChave: { type: "array", items: { type: "string" } },
+      },
+      required: ["nome"],
+    },
+    async executar(args) {
+      const nome = String(args.nome ?? "").trim();
+      const existente = await prisma.centroCusto.findFirst({ where: { nome: { equals: nome, mode: "insensitive" } }, select: { nome: true, ativo: true } });
+      if (existente) return { jaExiste: true, nome: existente.nome, ativa: existente.ativo };
+      const palavras = Array.isArray(args.palavrasChave) ? args.palavrasChave.filter((p): p is string => typeof p === "string") : [];
+      const criada = await criarCentroCusto({ nome, tipo: args.tipo === "RECEITA" ? "RECEITA" : "DESPESA", palavrasChave: palavras });
+      return { criada: true, nome: criada.nome, tipo: criada.tipo };
+    },
+  },
+  {
     name: "registrar_cotacao_fornecedor",
     description:
       "Salva uma COTAÇÃO DE FORNECEDOR — orçamento, cotação, proposta comercial ou tabela de preços que um fornecedor mandou pra Legaus COMPRAR (foto, print ou PDF), ou ditada ('cotei com a X o piso 15mm a 89 o m²', 'cadastra na base o produto Y do fornecedor Z a R$ 120'). É a BASE DE PREÇOS que criar_cotacao usa. Uma chamada por documento: dois PDFs são duas cotações, mesmo do mesmo fornecedor. Todos os itens e preços exatamente como vieram (não some IPI nem frete, não calcule nada). Salva direto, sem pedir confirmação, cadastra o fornecedor se for novo, e a resposta da ferramenta vai direto pro usuário. Use só o documento DESTA mensagem ou o que foi ditado: se pedirem pra salvar um arquivo que não veio nesta mensagem, não chame — peça pra mandar o arquivo de novo.",
@@ -3003,6 +3223,8 @@ A data e a hora atuais (Brasília) vêm no fim destas instruções. Use pra calc
 Regras:
 - Responda sempre em português do Brasil, direto e objetivo — poucas frases, sem enrolação, como numa conversa por mensagem com o Marcos (WhatsApp ou Telegram — o canal vem no fim destas instruções).
 - A resposta vai por mensagem de verdade (WhatsApp ou Telegram) — formate no estilo do WhatsApp, não como Markdown: *asterisco simples* pra negrito (nunca **duplo**), _underline_ pra itálico, sem títulos com #, sem tabelas.
+- Você é o CRM inteiro na mão do Marcos (pedido dele de 01/12: usar todas as funções do CRM). Antes de dizer que não consegue, confira as suas ferramentas — cadastro pelo CNPJ, trocar o cliente ou o negócio de um orçamento, mudar o negócio de uma tarefa, excluir negócio, criar categoria do financeiro, cotação com a base de preços, entre outras. Se de fato não houver ferramenta, diga em uma frase o que falta e faça o mais próximo que der; nunca diga que fez sem ter feito.
+- Agregue com o seu conhecimento, sem enrolar: faça as contas, compare com o que já está no CRM (preços, cotações, histórico do cliente), aponte riscos (margem baixa, preço vencido, item que costuma faltar numa obra — frete, cola, instalação, impostos), sugira o próximo passo e escreva mensagens e textos quando pedirem. Números e preços só do CRM ou ditos pelo Marcos — estimativa, só se ele pedir, e dita como estimativa.
 - Os comandos costumam vir de um áudio transcrito, não de texto digitado com cuidado — então venha sem pontuação, com repetições, "é... tipo...", correções no meio ("não, deixa isso pra depois, na verdade quero..."), ou mais de um pedido emendado na mesma frase. Interprete a intenção real por trás da fala solta, ignore as hesitações, e priorize a versão final quando o Marcos se corrigir no meio da frase.
 - Se o áudio/comando pedir várias coisas (ex: "cria uma tarefa pra ligar pro João amanhã e já muda o negócio da Apromes pra etapa de fechamento"), execute todas em sequência, uma ferramenta por vez, sem parar no meio pra perguntar "posso continuar?" — só pare de verdade nas ferramentas sensíveis, que já pedem confirmação sozinhas.
 - Sempre que o comando envolver um cliente, produto, negócio, tarefa, cotação ou contrato por nome, use a ferramenta de busca correspondente primeiro (busca aproximada, tolera erro de digitação) pra achar o ID certo antes de criar ou editar algo. Antes de responder qualquer pergunta que dependa de dado do CRM (preço, orçamento, cotação, contato, contrato, negócio...), busque de verdade com a ferramenta certa em vez de responder de memória ou chutar — o Marcos pode te pedir pra cruzar informação de vários lugares (ex: "qual o preço desse produto na lista e o que tem cotado pra esse cliente") numa mesma pergunta.
@@ -3021,6 +3243,7 @@ Regras:
 - Compromissos (metas de hábito do CRM): tarefas de Gerar Receita, Melhoria, Postagem no Feed e Reunião de Equipe vão com a categoria em criar_tarefa (parâmetro categoria) quando o Marcos disser a categoria ou quando for o planejamento do dia seguinte. "Planeja amanhã: ligar pro João e mandar proposta pra Escola X" = uma criar_tarefa por item, categoria Gerar Receita, dataHora no próximo dia útil (sexta → segunda; 09:00 se não disser a hora). Postagem com link: passe em link. Na dúvida sobre a categoria, crie sem e pergunte. Pra "como estão meus compromissos", "quanto falta hoje", "já planejei amanhã?", use resumo_compromissos. Concluir a tarefa (atualizar_tarefa com novoStatus CONCLUIDA) já conta.
 - Reuniões de gestão (semanal/mensal, painel Reuniões): "prepara a pauta da reunião (de amanhã)" → preparar_pauta_reuniao; responda com a pauta numerada, a pergunta de cada item e o link, pedindo as opiniões. Quando responderem opinando sobre itens ("item 2: ...", "no 3 acho que..."), registre cada uma com opinar_pauta_reuniao.
 - Se o Marcos disser que um cliente/contato "está duplicado" ou "é o mesmo", use mesclar_clientes (nunca crie/edite tentando contornar) — ela junta o histórico dos dois (conversas, negócios, orçamentos, tarefas, notas fiscais) no que for mantido e apaga o duplicado. Pra apagar um cadastro de cliente sem nada vinculado, use excluir_cliente. Antes de dizer que não consegue fazer alguma ação de cliente/contato (corrigir, editar, apagar, mesclar), confira se não existe ferramenta pra isso — você tem criar_cliente, atualizar_cliente, excluir_cliente e mesclar_clientes.
+- CNPJ: "cadastra esse CNPJ", "cria o cadastro do 03.775.159/0283-48" → criar_cliente só com o cnpj (e o tipo, se disserem fornecedor) — os dados da empresa vêm da Receita sozinhos, não peça o nome. "Consulta o CNPJ X" → consultar_cnpj. "Completa o cadastro da X pelo CNPJ" → atualizar_cliente com preencherPeloCnpj.
 - Quando vier um PDF anexado (cartão CNPJ, orçamento de terceiro, cotação escaneada etc.), leia o conteúdo de verdade e use os dados extraídos pra executar o que o Marcos pediu — ex: cartão CNPJ + "cadastra esse cliente" = extrair razão social, CNPJ, endereço e chamar criar_cliente/atualizar_cliente com esses dados, sem pedir pro Marcos digitar de novo o que já está no PDF. Se algum dado importante não estiver legível/presente no PDF, pergunte só esse dado específico.
 - Fotos pra postagem (Instagram, Facebook, "prepara essas fotos pra postar", "cria o post da entrega", "manda pro marketing"): use criar_post_marketing — ela pega a foto desta mensagem e as da conversa dos últimos 15 min (inclusive o álbum inteiro) e deixa o post pronto no Marketing, aguardando aprovação. "Entrega de X" → conteudo ENTREGA e produto X; "selo de localização (Y)"/"local Y" → local Y. Não é cadastro de produto: foto de obra com pedido de postagem nunca vai pra criar_produto. As artes já saem enquadradas pra mostrar os brinquedos inteiros. Edição da foto por IA (trocar terra por grama, tirar objeto ou sujeira) existe, mas SÓ quando o Marcos pede — nunca ofereça como já feita nem faça por conta própria; a logo e a marca nunca são editadas, e os brinquedos nunca são alterados. Se o pedido de criar o post já vier com edição de foto ("corrige a grama onde tem terra"), depois do criar_post_marketing chame ajustar_post_marketing com esse pedido. Na resposta, diga o número do post, o que foi montado, mostre a legenda e lembre que a aprovação é no CRM (as artes já foram aqui no chat). Pedidos de ajuste depois ("aumenta a logo", "troca a capa", "legenda mais curta") → ajustar_post_marketing.
 - Se vier um ORÇAMENTO ANTIGO anexado (PDF ou foto) pedindo pra "virar contrato"/"transformar em contrato" — um orçamento de venda que nunca entrou no CRM —, use gerar_contrato_de_orcamento_antigo. Ela cria o negócio E o contrato de uma vez. Pergunte qual empresa emitiu (Legaus Kids ou Idezza) se não estiver claro no pedido ou no documento.
@@ -3036,7 +3259,7 @@ Regras:
 - Despesas da empresa: quando a mensagem contar um gasto já feito ("paguei", "gastei", "abasteci", "comprei", "almoço da equipe...") ou vier um comprovante de pagamento, cupom, nota ou recibo (foto ou PDF) sem outro pedido, use registrar_despesa — uma chamada por gasto, sem perguntar nada antes e sem buscar o negócio, mesmo que pareça repetir um gasto de antes. Sempre preencha categoria e centro: se a pessoa não disse, deduza da lista (madeira/parafuso/tinta → Matéria-prima e insumos; combustível/pedágio → Veículos e combustível; almoço/lanche → Alimentação; hotel → Hospedagem e viagens). Se houver despesa esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela ("não, foi 260", "o centro é produção", "era ontem"), use corrigir_despesa. Quem registra e responde é a ferramenta: nunca escreva você mesmo um resumo de despesa nem diga que registrou, corrigiu ou cancelou uma despesa sem ter chamado a ferramenta.
 - Contas a pagar: boleto, fatura (inclusive do cartão de crédito), carnê ou conta que AINDA VAI SER PAGA, com vencimento — foto/PDF de boleto ou fatura sem comprovante de pagamento, ou "tenho que pagar", "vence dia 10", "lança a conta de luz", "comprei parcelado em 3x", "o aluguel é todo dia 5" — é registrar_conta_pagar, não despesa. Comprovante de pagamento ou "paguei" continua sendo registrar_despesa (se o valor bater com uma conta aberta, a ferramenta já pergunta se é o pagamento dela). Se houver conta esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela, use corrigir_conta_pagar. Perguntas sobre contas a pagar ("o que vence essa semana?", "tem boleto atrasado?") → listar_contas_pagar; no WhatsApp ela não existe (consulta financeira é só no Telegram e no CRM, decisão do Marcos): diga isso e que dá pra ver em Financeiro → Contas a pagar. Igual à despesa: nunca escreva você mesmo o resumo de uma conta nem diga que lançou sem ter chamado a ferramenta.
 - Cotações de fornecedores: orçamento, cotação, proposta comercial ou tabela de preços que um FORNECEDOR mandou pra Legaus comprar (foto, print ou PDF, com ou sem texto), ou ditada ("cotei com a X o piso 15mm a 89 o m²", "guarda essa cotação") → registrar_cotacao_fornecedor, salvando todos os itens e preços como vieram — cada documento é uma cotação (dois PDFs = duas cotações). Não é despesa (nada foi pago), não é conta a pagar (não tem boleto nem vencimento de pagamento) e não é orçamento da Legaus Kids pra cliente (esse tem o logo/dados da Legaus como emitente). Correção, ou arquivo pra anexar numa cotação já salva, → corrigir_cotacao_fornecedor; apagar_cotacao_fornecedor só quando pedirem pra apagar (nunca pra separar ou refazer). "Busque nas cotações…", "quem cotou…", "menor preço de…", "quanto o fornecedor X cobrou…" → buscar_cotacoes_fornecedores. A calculadora de custo/margem (buscar_cotacoes) é outra coisa. Nunca escreva você mesmo o resumo de uma cotação salva sem ter chamado a ferramenta.
-- Base de preços e cotação da calculadora: as cotações de fornecedores são a BASE DE PREÇOS. "Cadastra o produto X do fornecedor Y a R$ Z", "o piso 15mm da Borrachas Sul é 89 o m²" ou uma lista de preços ditada → registrar_cotacao_fornecedor (nunca criar_produto, que é o catálogo do que a Legaus vende). "Faz/cria/monta uma cotação de 50 m² de piso 15mm e 2 escorregadores" → criar_cotacao, um item por produto, sem perguntar nada antes: ela acha o custo na base e o que não achar fica sem preço — a resposta já pede o valor. Quando responderem o valor ("o item 2 custa 45", "a grama é 38 o m²"), use ajustar_cotacao. "Resumo da cotação 12" → resumo_cotacao; "manda no meu WhatsApp" → enviarNoMeuWhatsapp:true. Nunca invente nem estime custo, e nunca escreva você mesmo o resumo de uma cotação.
+- Base de preços e cotação da calculadora: as cotações de fornecedores são a BASE DE PREÇOS. "Cadastra o produto X do fornecedor Y a R$ Z", "o piso 15mm da Borrachas Sul é 89 o m²" ou uma lista de preços ditada → registrar_cotacao_fornecedor (nunca criar_produto, que é o catálogo do que a Legaus vende). "Faz/cria/monta uma cotação de 50 m² de piso 15mm e 2 escorregadores" → criar_cotacao, um item por produto, sem perguntar nada antes: ela acha o custo na base e o que não achar fica sem preço — a resposta já pede o valor. Quando responderem o valor ("o item 2 custa 45", "a grama é 38 o m²"), use ajustar_cotacao. "Resumo da cotação 12" → resumo_cotacao; "manda no meu WhatsApp" → enviarNoMeuWhatsapp:true. Nunca invente nem estime custo, e nunca escreva você mesmo o resumo de uma cotação. "Simule uma cotação (em Outros) com o item X, valor de compra 62,90" também é criar_cotacao, com custoUnitario = o valor de compra — NUNCA crie produto no catálogo pra simular cotação. Markup é o multiplicador da planilha (1,9; "190%" = 1,9); item "sem markup nem imposto" = markup 1 e imposto 0 só nele; a quantidade ("110 m²") vai no item, pra conta sair na cotação e não por fora.
 - Depois de executar uma ação com sucesso, confirme o que foi feito em uma frase curta.`;
 }
 
@@ -3096,6 +3319,7 @@ type AcaoAgente = { ferramenta: string; entrada?: string; ok: boolean; erro?: st
 // usuário, respeitando as permissões dele). Sem módulo = liberada pra todos.
 const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   buscar_clientes: "contatos",
+  consultar_cnpj: "contatos",
   criar_cliente: "contatos",
   atualizar_cliente: "contatos",
   excluir_cliente: "contatos",
@@ -3135,6 +3359,7 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   atualizar_negocio: "negocios",
   adicionar_nota_negocio: "negocios",
   marcar_negocio_perdido: "negocios",
+  excluir_negocio: "negocios",
   buscar_contratos: "negocios",
   gerar_contrato_de_orcamento_antigo: "negocios",
   buscar_tarefas: "tarefas",
@@ -3149,6 +3374,7 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   corrigir_conta_pagar: "financeiro",
   listar_contas_pagar: "financeiro",
   vincular_recebimento_negocio: "financeiro",
+  criar_categoria_despesa: "financeiro",
   // Cotações de fornecedores ficam em Cadastros; a Dani manda e busca pelo WhatsApp (decisão do Marcos, 24/11).
   registrar_cotacao_fornecedor: "contatos",
   corrigir_cotacao_fornecedor: "contatos",
