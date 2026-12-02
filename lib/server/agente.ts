@@ -119,7 +119,9 @@ async function gerarPdfOrcamento(orcamentoId: string) {
   return gerar(orcamentoId);
 }
 
-const MODELO = "claude-sonnet-5";
+// Sonnet 5.5 desde 01/12/2026 (mesmo preço do Sonnet 5). Não aceita
+// tool_choice forçado ("tool"/"any") — ver a guarda de despesa no loop.
+const MODELO = "claude-sonnet-5-5";
 const JANELA_PENDENTE_MS = 10 * 60 * 1000; // 10 minutos pra confirmar antes de expirar
 
 // ---------------------------------------------------------------------------
@@ -3515,10 +3517,9 @@ async function rodarAgenteClaude(
   // comandos de antes do cache.
   let tokensEntrada = 0;
   let tokensSaida = 0;
-  // Ferramenta de despesa obrigatória no próximo turno — ver a guarda de
+  // Quantas vezes já pediu a ferramenta de despesa — ver a guarda de
   // pareceRespostaDeDespesa abaixo.
-  let ferramentaObrigatoria: "registrar_despesa" | "corrigir_despesa" | "registrar_conta_pagar" | "corrigir_conta_pagar" | null = null;
-  let jaForcouDespesa = false;
+  let pedidosDeDespesa = 0;
   let jaPediuTexto = false;
 
   // 8 turnos (não 5) porque um único áudio costuma emendar várias tarefas
@@ -3530,13 +3531,13 @@ async function rodarAgenteClaude(
       resposta = await client.messages.create({
         model: MODELO,
         // Folga pro raciocínio da IA (com 1.024 ela podia gastar tudo pensando e voltar sem texto).
-        max_tokens: 4000,
+        max_tokens: 8000,
+        // Nível recomendado pra conversa com ferramentas; o padrão do 5.5 é "high".
+        output_config: { effort: "medium" },
         system,
         tools,
         messages,
-        ...(ferramentaObrigatoria ? { tool_choice: { type: "tool" as const, name: ferramentaObrigatoria } } : {}),
       });
-      ferramentaObrigatoria = null;
     } catch (erro) {
       // Sem isso, um erro aqui (ex: sem crédito na API) subia sem tratamento
       // até a rota HTTP, que devolvia 500 — o whatsapp-service só logava e
@@ -3554,6 +3555,11 @@ async function rodarAgenteClaude(
     console.log(
       `[agente] turno ${turno + 1}: entrada ${resposta.usage.input_tokens}, cache gravado ${resposta.usage.cache_creation_input_tokens ?? 0}, cache lido ${resposta.usage.cache_read_input_tokens ?? 0}, saída ${resposta.usage.output_tokens}`,
     );
+    // A IA recusou o pedido (filtro de segurança): o conteúdo não serve.
+    if (resposta.stop_reason === "refusal") {
+      console.warn(`[agente] pedido recusado pela IA: ${JSON.stringify(resposta.stop_details ?? null)}`);
+      return { texto: "A IA não aceitou esse pedido do jeito que veio — pode reescrever com outras palavras?", ferramentaPendente, ferramentasChamadas, tokensEntrada, tokensSaida, acoes };
+    }
     messages.push({ role: "assistant", content: resposta.content });
 
     const usosDeFerramenta = resposta.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
@@ -3564,20 +3570,21 @@ async function rodarAgenteClaude(
         .join("\n")
         .trim();
       // Resumo/registro de despesa escrito pelo modelo sem a ferramenta ter
-      // rodado = nada foi gravado. Uma volta a mais, obrigando a ferramenta.
+      // rodado = nada foi gravado. Até duas voltas a mais pedindo a ferramenta
+      // pelo nome (o Sonnet 5.5 não deixa obrigar com tool_choice).
       // A resposta de uma consulta de contas (listar_contas_pagar) fala de contas
       // sem ser um lançamento — visto no teste de 2026-11-23, virou rascunho vazio.
       // Idem a busca e o registro de cotação de fornecedor, que falam de preços.
       const usouDespesa = ferramentasChamadas.some((n) => /^(registrar|corrigir)_(despesa|conta_pagar)$|^listar_contas_pagar$|_cotac(ao|oes)_fornecedor(es)?$|^(criar|ajustar|resumo)_cotacao$/.test(n));
       const ehConta = pareceRespostaDeConta(textoFinal);
-      if (!usouDespesa && !jaForcouDespesa && (ehConta || pareceRespostaDeDespesa(textoFinal))) {
-        jaForcouDespesa = true;
+      if (!usouDespesa && pedidosDeDespesa < 2 && (ehConta || pareceRespostaDeDespesa(textoFinal))) {
+        pedidosDeDespesa++;
         const corrigiu = /corrigi/i.test(textoFinal);
-        ferramentaObrigatoria = ehConta ? (corrigiu ? "corrigir_conta_pagar" : "registrar_conta_pagar") : corrigiu ? "corrigir_despesa" : "registrar_despesa";
-        console.warn(`[agente] resposta de despesa sem ferramenta — chamando ${ferramentaObrigatoria} de verdade.`);
+        const ferramenta = ehConta ? (corrigiu ? "corrigir_conta_pagar" : "registrar_conta_pagar") : corrigiu ? "corrigir_despesa" : "registrar_despesa";
+        console.warn(`[agente] resposta de despesa sem ferramenta — pedindo ${ferramenta} de verdade (${pedidosDeDespesa}ª vez).`);
         messages.push({
           role: "user",
-          content: `Sistema: essa resposta descreve ${ehConta ? "uma conta a pagar" : "uma despesa"}, mas nenhuma ferramenta foi chamada e nada foi gravado. Chame a ferramenta agora com os dados da mensagem.`,
+          content: `Sistema: essa resposta descreve ${ehConta ? "uma conta a pagar" : "uma despesa"}, mas nenhuma ferramenta foi chamada e nada foi gravado. Chame agora a ferramenta ${ferramenta} com os dados da mensagem — não responda com texto antes de chamá-la.`,
         });
         continue;
       }
