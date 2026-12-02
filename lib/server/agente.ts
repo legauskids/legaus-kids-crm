@@ -12,7 +12,15 @@ import {
   atualizarStatusOrcamento,
   excluirOrcamento,
 } from "@/lib/server/orcamentos";
-import { criarTarefa, listTarefas, atualizarTarefa } from "@/lib/server/tarefas";
+import {
+  criarTarefa,
+  listTarefas,
+  atualizarTarefa,
+  aprovarTarefa,
+  adicionarItemChecklist,
+  alternarItemChecklist,
+  excluirItemChecklist,
+} from "@/lib/server/tarefas";
 import {
   criarProduto,
   atualizarProduto,
@@ -20,6 +28,8 @@ import {
   atualizarPrecoProduto,
   desfazerFotoProduto,
   produtoAtivoComMesmoNome,
+  excluirProduto,
+  aplicarPrecoEmMassa,
   type CampoPrecoProduto,
 } from "@/lib/server/produtos";
 import { esquecerFotoDaConversa, fotosRecentesDaConversa, guardarFotoDaConversa } from "@/lib/server/agente-fotos";
@@ -33,9 +43,23 @@ import {
   marcarNegocioPerdido,
   adicionarNotaHistorico,
   excluirNegocio,
+  concluirNegocio,
+  reabrirNegocioConcluido,
+  adicionarItemChecklistNegocio,
+  alternarItemChecklistNegocio,
+  excluirItemChecklistNegocio,
 } from "@/lib/server/negocios";
+import { marcarPagamentoIdentificado } from "@/lib/server/automations";
 import { criarCentroCusto } from "@/lib/server/centros-custo";
-import { encontrarOuCriarConversaPorTelefone, registrarMensagem, criarMensagemAgendada } from "@/lib/server/conversas";
+import {
+  encontrarOuCriarConversaPorTelefone,
+  registrarMensagem,
+  criarMensagemAgendada,
+  cancelarMensagemAgendadaPendente,
+  assumirConversa,
+  transferirConversa,
+  criarNotaInterna,
+} from "@/lib/server/conversas";
 import { gerarSugestaoResposta } from "@/lib/server/agente-atendimento";
 import { enviarEmail, emailConfigurado } from "@/lib/server/email";
 import { gerarHtmlEmailOrcamento, gerarTextoAlternativoEmailOrcamento } from "@/lib/server/orcamento-email";
@@ -57,14 +81,32 @@ import { type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
 import { totaisDaCotacao } from "@/lib/utils/cotacao-agente";
 import { ajustarCotacaoDoAgente, criarCotacaoDoAgente, resumoCotacaoDoAgente, type ItemPedido } from "@/lib/server/cotacoes-agente";
 import { buscarCotacaoPorId } from "@/lib/server/cotacoes";
-import { listarContratos, criarContratoDeOrcamentoAntigo } from "@/lib/server/contratos";
+import {
+  listarContratos,
+  criarContratoDeOrcamentoAntigo,
+  dadosIniciaisContrato,
+  validarFormularioContrato,
+  guardarDadosDoContratoNoCadastro,
+  gerarContrato,
+  atualizarDadosDoContrato,
+  finalizarContrato,
+  reabrirContrato,
+  atualizarStatusContrato,
+} from "@/lib/server/contratos";
+import type { DadosContrato } from "@/lib/utils/contrato";
+import type { ChaveEmpresaEmissora } from "@/lib/constants/empresa";
+import { getDashboardFinanceiro, resolverPeriodoFinanceiro } from "@/lib/server/resultado-financeiro";
+import { STATUS_FORA_DO_RESULTADO } from "@/lib/utils/resultado-financeiro";
+import { excluirDespesa } from "@/lib/server/despesas";
+import { resumoDaConexao } from "@/lib/server/meta";
+import { nomeArquivoApresentacao, textoEnvioApresentacaoWhatsApp } from "@/lib/utils/apresentacao";
 import { reaisParaCentavos, centavosParaReais } from "@/lib/utils/money";
 import { finalDeTelefone, mesmoTelefone, pareceTelefone, telefoneLegivel } from "@/lib/utils/telefone";
 import { nomeArquivoOrcamento, textoEnvioOrcamentoWhatsApp } from "@/lib/utils/orcamento-mensagem";
 import { mensagemErroAnthropic } from "@/lib/utils/anthropic-erro";
 import { URL_BASE } from "@/lib/constants/app";
 import { normalizarLink } from "@/lib/utils/categoria-tarefa";
-import { criarReuniao, adicionarOpiniao } from "@/lib/server/reunioes";
+import { criarReuniao, adicionarOpiniao, adicionarItemPauta } from "@/lib/server/reunioes";
 import { gerarPautaSugerida, ErroReuniaoIa } from "@/lib/server/reuniao-ia";
 import { getPainelCompromissos } from "@/lib/server/compromissos";
 import {
@@ -101,7 +143,7 @@ import {
   type CorrecaoCotacao,
 } from "@/lib/server/cotacoes-fornecedores";
 import { botoesCotacaoSalva, type ExtracaoCotacao } from "@/lib/utils/cotacao-fornecedor";
-import { semVendaComPosVenda } from "@/lib/utils/negocio-pos-venda";
+import { SUFIXO_POS_VENDA, semSufixoPosVenda, semVendaComPosVenda } from "@/lib/utils/negocio-pos-venda";
 import { listarContasPagar } from "@/lib/server/contas-pagar";
 import { diaBrasilia } from "@/lib/utils/brasilia";
 import { pareceRespostaDeConta, type ExtracaoConta } from "@/lib/utils/conta-agente";
@@ -432,6 +474,326 @@ async function validarNegocioClaro(args: ArgsFerramenta): Promise<string | null>
   if (!("ambiguo" in r)) return null;
   const opcoes = await prisma.negocio.findMany({ where: { id: { in: r.ids } }, select: { id: true, titulo: true } });
   return `Achei mais de um negócio parecido: ${opcoes.map((o) => `"${o.titulo}" (negocioId ${o.id})`).join("; ")}. Chame de novo com o negocioId do certo — se não der pra saber qual, pergunte (sem mostrar o id).`;
+}
+
+async function idDoNegocio(negocioId?: string, tituloBusca?: string): Promise<string> {
+  const r = await negocioDaBusca(negocioId, tituloBusca);
+  if (!r) throw new Error(`Não achei nenhum negócio parecido com "${tituloBusca ?? ""}".`);
+  if ("ambiguo" in r) throw new Error("Achei mais de um negócio parecido — preciso do ID exato (use buscar_negocios).");
+  return r.id;
+}
+
+/**
+ * Os ids mais o outro do par venda/pós-venda de cada um: o pós-venda nasce
+ * com o título da venda + " — Pós-venda" e o mesmo cliente (teste de 01/12:
+ * "Balanço Joana" achava só a venda, e o pagamento identificado é do par).
+ */
+async function comOParPosVenda(ids: string[]): Promise<string[]> {
+  const achados = await prisma.negocio.findMany({ where: { id: { in: ids } }, select: { titulo: true, contatoId: true } });
+  if (achados.length === 0) return ids;
+  const pares = await prisma.negocio.findMany({
+    where: {
+      OR: achados.flatMap((n) => {
+        const base = semSufixoPosVenda(n.titulo);
+        return [base, `${base}${SUFIXO_POS_VENDA}`].map((titulo) => ({ titulo, contatoId: n.contatoId }));
+      }),
+    },
+    select: { id: true },
+  });
+  return [...new Set([...ids, ...pares.map((x) => x.id)])];
+}
+
+/**
+ * Negócio cujo funil tem a etapa pedida. A venda e o pós-venda do mesmo
+ * projeto têm o mesmo título, e cada botão é de um funil: Ganho na venda;
+ * Pagamento identificado e Concluído no pós-venda.
+ */
+async function negocioDoFunilCom(etapa: Prisma.EtapaWhereInput, oQue: string, negocioId?: string, tituloBusca?: string): Promise<{ id: string } | { erro: string }> {
+  const r = await negocioDaBusca(negocioId, tituloBusca);
+  if (!r) return { erro: `Não achei nenhum negócio parecido com "${tituloBusca ?? ""}".` };
+  const ids = await comOParPosVenda("ambiguo" in r ? r.ids : [r.id]);
+  const certos = await prisma.negocio.findMany({
+    where: { id: { in: ids }, funil: { etapas: { some: etapa } } },
+    select: { id: true, titulo: true, funil: { select: { nome: true } } },
+  });
+  if (certos.length === 1) return { id: certos[0].id };
+  if (certos.length === 0) return { erro: `O funil desse negócio não tem ${oQue}.` };
+  return {
+    erro: `Achei mais de um negócio parecido: ${certos.map((n) => `"${n.titulo}" — ${n.funil.nome} (negocioId ${n.id})`).join("; ")}. Chame de novo com o negocioId do certo — se não der pra saber qual, pergunte (sem mostrar o id).`,
+  };
+}
+
+async function erroDoNegocioDoFunil(args: ArgsFerramenta, etapa: Prisma.EtapaWhereInput, oQue: string): Promise<string | null> {
+  const a = args as { negocioId?: string; tituloBusca?: string };
+  const r = await negocioDoFunilCom(etapa, oQue, a.negocioId, a.tituloBusca);
+  return "erro" in r ? r.erro : null;
+}
+
+async function idDoNegocioDoFunil(args: ArgsFerramenta, etapa: Prisma.EtapaWhereInput, oQue: string): Promise<string> {
+  const a = args as { negocioId?: string; tituloBusca?: string };
+  const r = await negocioDoFunilCom(etapa, oQue, a.negocioId, a.tituloBusca);
+  if ("erro" in r) throw new Error(r.erro);
+  return r.id;
+}
+
+async function ondeEstaONegocio(id: string) {
+  const n = await prisma.negocio.findUniqueOrThrow({ where: { id }, select: { titulo: true, funil: { select: { nome: true } }, etapa: { select: { nome: true } } } });
+  return { negocio: n.titulo, funil: n.funil.nome, etapa: n.etapa.nome };
+}
+
+// Formulário do contrato (o mesmo da tela) que o agente preenche — só com o
+// que o usuário disse; o resto vem do cadastro (dadosIniciaisContrato).
+const PROPRIEDADES_CONTRATO = {
+  empresaEmissora: { type: "string", enum: ["LEGAUS", "IDEZZA"], description: "Quem vende: Legaus Kids (padrão) ou Idezza" },
+  clienteTipo: { type: "string", enum: ["PF", "PJ"], description: "Só se mudar o que está no cadastro" },
+  clienteNome: { type: "string", description: "Nome completo (PF) ou razão social (PJ)" },
+  clienteDocumento: { type: "string", description: "CPF (PF) ou CNPJ (PJ)" },
+  clienteEndereco: { type: "string" },
+  clienteCidade: { type: "string" },
+  clienteUf: { type: "string" },
+  clienteCep: { type: "string" },
+  representanteNome: { type: "string", description: "Empresa: quem assina" },
+  representanteCpf: { type: "string", description: "Empresa: CPF de quem assina" },
+  produto: { type: "string", description: "Objeto do contrato (o que está sendo vendido)" },
+  especificacoes: { type: "string" },
+  valorReais: { type: "number", description: "Valor total" },
+  formaPagamento: { type: "string", description: "Ex.: 50% de entrada via PIX e 50% na entrega" },
+  prazoEntregaDias: { type: "integer" },
+  garantiaMeses: { type: "integer" },
+  localInstalacao: { type: "string" },
+} as const;
+
+type ArgsContrato = Partial<Omit<DadosContrato, "valorCentavos">> & { valorReais?: number };
+
+function mudaDadosDoContrato(a: ArgsContrato): boolean {
+  return Object.keys(PROPRIEDADES_CONTRATO).some((campo) => {
+    const valor = (a as Record<string, unknown>)[campo];
+    return valor !== undefined && valor !== null && valor !== "";
+  });
+}
+
+function comOQueFoiDito(base: DadosContrato, a: ArgsContrato): DadosContrato {
+  const dados: Record<string, unknown> = { ...base };
+  for (const campo of Object.keys(PROPRIEDADES_CONTRATO)) {
+    const valor = (a as Record<string, unknown>)[campo];
+    if (campo !== "valorReais" && valor !== undefined && valor !== null && valor !== "") dados[campo] = valor;
+  }
+  if (a.valorReais != null) dados.valorCentavos = reaisParaCentavos(a.valorReais);
+  return dados as DadosContrato;
+}
+
+/** Formulário como a tela abriria, com o que foi dito por cima, validado como na tela. */
+async function contratoDoNegocio(negocioId: string, a: ArgsContrato): Promise<{ dados: DadosContrato } | { faltando: string[] }> {
+  const { dados } = await dadosIniciaisContrato(negocioId, a.empresaEmissora ?? "LEGAUS");
+  const r = validarFormularioContrato(comOQueFoiDito(dados, a));
+  if ("dados" in r) return r;
+  return { faltando: Object.values(r.campos ?? {}).filter((m): m is string => Boolean(m)) };
+}
+
+function faltouNoContrato(faltando: string[]): string {
+  return `Faltam dados pro contrato: ${faltando.join(" ")} Pergunte ao usuário tudo de uma vez e chame de novo com os campos.`;
+}
+
+function resumoDoContrato(d: DadosContrato): string {
+  return [
+    `${d.clienteNome} (${d.clienteDocumento})`,
+    d.produto.replace(/\s+/g, " ").slice(0, 80),
+    centavosParaReais(d.valorCentavos),
+    d.formaPagamento,
+    `entrega em ${d.prazoEntregaDias} dias, garantia de ${d.garantiaMeses} meses`,
+    d.empresaEmissora === "IDEZZA" ? "emitido pela Idezza" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+async function linksDoContrato(contratoId: string) {
+  const c = await prisma.contrato.findUniqueOrThrow({ where: { id: contratoId }, select: { numero: true, status: true } });
+  return { contratoNumero: c.numero, contratoSituacao: c.status, linkContrato: `${URL_BASE}/contratos/${contratoId}`, linkPdf: `${URL_BASE}/api/pdf/contrato/${contratoId}` };
+}
+
+/** PDF do contrato no próprio chat — só no Telegram; fora dele, vale o link. */
+function entregarContratoNoChat(ctx: CtxFerramenta, contratoId: string): boolean {
+  if (!conversaNoTelegram(ctx)) return false;
+  entregarNoChat(ctx, { tipo: "contrato-pdf", contratoId });
+  return true;
+}
+
+/** Contrato pelo id, pelo número ou pelo negócio (o mais recente dele); texto = o que deu errado. */
+async function contratoDaBusca(args: ArgsFerramenta) {
+  const a = args as { contratoId?: string; numero?: number; negocioBusca?: string };
+  const select = {
+    id: true,
+    numero: true,
+    status: true,
+    negocioId: true,
+    dados: true,
+    empresaEmissora: true,
+    negocio: { select: { titulo: true, contato: { select: { nome: true, telefone: true } } } },
+  } as const;
+  if (a.contratoId || a.numero != null) {
+    const c = await prisma.contrato.findFirst({ where: a.contratoId ? { id: a.contratoId } : { numero: a.numero }, select });
+    return c ?? `Não achei o contrato ${a.numero != null ? `nº ${a.numero}` : a.contratoId}.`;
+  }
+  if (!a.negocioBusca?.trim()) return "Diga o número do contrato ou o negócio dele.";
+  const r = await negocioDaBusca(undefined, a.negocioBusca);
+  if (!r) return `Não achei nenhum negócio parecido com "${a.negocioBusca}".`;
+  const contratos = await prisma.contrato.findMany({ where: { negocioId: { in: await comOParPosVenda("ambiguo" in r ? r.ids : [r.id]) } }, orderBy: { criadoEm: "desc" }, select });
+  if (contratos.length === 0) return `O negócio "${a.negocioBusca}" ainda não tem contrato — gere com gerar_contrato.`;
+  if (new Set(contratos.map((c) => semSufixoPosVenda(c.negocio.titulo))).size > 1) {
+    return `Achei contratos de mais de um negócio parecido: ${contratos.map((c) => `nº ${c.numero} — ${c.negocio.titulo}`).join("; ")}. Chame de novo com o número certo.`;
+  }
+  return contratos[0];
+}
+
+/** Item do checklist pelo número da lista ou pelo texto (igual primeiro, depois parecido). */
+function itemDoChecklist<T extends { texto: string }>(lista: T[], pedido: string): T | undefined {
+  if (/^\d+$/.test(pedido)) return lista[Number(pedido) - 1];
+  const alvo = semAcento(pedido);
+  return lista.find((i) => semAcento(i.texto) === alvo) ?? lista.find((i) => semAcento(i.texto).includes(alvo) || alvo.includes(semAcento(i.texto)));
+}
+
+/** Resultado de caixa de um projeto (venda + pós-venda, mesmo título e cliente) em todo o tempo. */
+async function resultadoDoProjeto(busca: string) {
+  const r = await negocioDaBusca(undefined, busca);
+  if (!r) return `Não achei nenhum negócio parecido com "${busca}".`;
+  if ("ambiguo" in r) {
+    const opcoes = await prisma.negocio.findMany({ where: { id: { in: r.ids } }, select: { titulo: true, funil: { select: { nome: true } } } });
+    // Venda e pós-venda do mesmo projeto não são ambiguidade.
+    if (new Set(opcoes.map((o) => semAcento(semSufixoPosVenda(o.titulo)))).size > 1) return { ambiguo: true, opcoes: opcoes.map((o) => `${o.titulo} (${o.funil.nome})`) };
+  }
+  const base = await prisma.negocio.findUniqueOrThrow({ where: { id: "ambiguo" in r ? r.ids[0] : r.id }, select: { titulo: true } });
+  const projeto = await prisma.negocio.findMany({
+    where: { id: { in: await comOParPosVenda(["ambiguo" in r ? r.ids[0] : r.id]) } },
+    select: { id: true, valorCentavos: true, funil: { select: { nome: true } }, etapa: { select: { nome: true } } },
+  });
+  const ids = projeto.map((p) => p.id);
+  const rateios = await prisma.rateioTransacao.findMany({
+    where: { negocioId: { in: ids }, transacao: { status: { notIn: [...STATUS_FORA_DO_RESULTADO] } } },
+    select: { valorCentavos: true, transacao: { select: { tipo: true, data: true } } },
+  });
+  const soma = (tipo: "ENTRADA" | "SAIDA") => rateios.filter((x) => x.transacao.tipo === tipo).reduce((s, x) => s + Math.abs(x.valorCentavos), 0);
+  const recebido = soma("ENTRADA");
+  const custos = soma("SAIDA");
+  const valor = Math.max(0, ...projeto.map((p) => p.valorCentavos));
+  const lancadas = await prisma.despesa.aggregate({
+    where: { negocioId: { in: ids }, status: { in: ["A_CONFIRMAR", "AGUARDANDO_CONCILIACAO"] } },
+    _sum: { valorCentavos: true },
+    _count: true,
+  });
+  const ultimo = rateios.map((x) => x.transacao.data).sort((x, y) => y.getTime() - x.getTime())[0];
+  return {
+    projeto: semSufixoPosVenda(base.titulo),
+    etapas: projeto.map((p) => `${p.funil.nome} · ${p.etapa.nome}`),
+    valorDoNegocio: centavosParaReais(valor),
+    recebido: centavosParaReais(recebido),
+    custosNoExtrato: centavosParaReais(custos),
+    margem: centavosParaReais(recebido - custos),
+    aReceber: centavosParaReais(Math.max(valor - recebido, 0)),
+    despesasLancadasAindaSemExtrato: `${lancadas._count} — ${centavosParaReais(lancadas._sum.valorCentavos ?? 0)}`,
+    ultimoMovimento: ultimo ? dataBR(diaBrasilia(ultimo)) : "nenhum no extrato",
+  };
+}
+
+/** Despesa lançada e ainda não conciliada pelo id ou por fornecedor/valor/data; texto = o que deu errado. */
+async function despesaDaBusca(args: ArgsFerramenta) {
+  const a = args as { despesaId?: string; fornecedor?: string; valorReais?: number; data?: string };
+  const select = { id: true, valorCentavos: true, fornecedor: true, data: true, status: true, categoria: { select: { nome: true } } } as const;
+  if (a.despesaId) {
+    const d = await prisma.despesa.findUnique({ where: { id: a.despesaId }, select });
+    if (!d) return "Despesa não encontrada.";
+    return d.status === "CONCILIADA" ? "Essa despesa já foi conciliada com o extrato — desfaça a conciliação na tela antes." : d;
+  }
+  if (!a.fornecedor && a.valorReais == null && !a.data) return "Diga o fornecedor, o valor ou a data da despesa.";
+  const dia = a.data && /^\d{4}-\d{2}-\d{2}$/.test(a.data) ? a.data : null;
+  const candidatas = await prisma.despesa.findMany({
+    where: {
+      status: { not: "CONCILIADA" },
+      ...(a.valorReais != null ? { valorCentavos: reaisParaCentavos(a.valorReais) } : {}),
+      ...(a.fornecedor ? { fornecedor: { contains: a.fornecedor.trim(), mode: "insensitive" as const } } : {}),
+      data: dia ? { gte: new Date(inicioDoDiaBrasilia(dia).getTime() - 86_400_000), lt: new Date(inicioDoDiaBrasilia(dia).getTime() + 2 * 86_400_000) } : { gte: new Date(Date.now() - 120 * 86_400_000) },
+    },
+    orderBy: { data: "desc" },
+    take: 8,
+    select,
+  });
+  const achadas = dia ? candidatas.filter((d) => diaBrasilia(d.data) === dia) : candidatas;
+  if (achadas.length === 0) return "Não achei despesa lançada (não conciliada) com esses dados.";
+  if (achadas.length > 1) {
+    return `Achei ${achadas.length} despesas: ${achadas.map((d) => `${centavosParaReais(d.valorCentavos)} em ${d.fornecedor} (${dataBR(diaBrasilia(d.data))}) — despesaId ${d.id}`).join("; ")}. Chame de novo com o despesaId da certa — se não der pra saber, pergunte (sem mostrar o id).`;
+  }
+  return achadas[0];
+}
+
+/** Produto exato pra ação sensível; texto = o que deu errado. */
+async function produtoClaro(args: ArgsFerramenta): Promise<{ id: string; nome: string } | string> {
+  const a = args as { produtoId?: string; nomeBusca?: string };
+  const r = await resolverProduto(a.produtoId, a.nomeBusca);
+  if (!r) return `Não achei nenhum produto parecido com "${a.nomeBusca ?? ""}".`;
+  if ("ambiguo" in r) {
+    const opcoes = await prisma.produto.findMany({ where: { id: { in: r.ids } }, select: { id: true, nome: true } });
+    return `Achei mais de um produto parecido: ${opcoes.map((o) => `"${o.nome}" (produtoId ${o.id})`).join("; ")}. Chame de novo com o produtoId do certo — se não der pra saber, pergunte.`;
+  }
+  return prisma.produto.findUniqueOrThrow({ where: { id: r.id }, select: { id: true, nome: true } });
+}
+
+// "Aplicar em massa" da tela de Produtos: nome que a IA usa → campo do produto.
+const CAMPOS_EM_MASSA: Record<string, { campo: CampoPrecoProduto; rotulo: string; reais: boolean }> = {
+  markup: { campo: "markupPercentual", rotulo: "o markup", reais: false },
+  imposto: { campo: "impostoPercentual", rotulo: "o imposto", reais: false },
+  ipi: { campo: "ipiPercentual", rotulo: "o IPI", reais: false },
+  outros: { campo: "outrosPercentual", rotulo: "o percentual de outros custos", reais: false },
+  frete: { campo: "freteCustoCentavos", rotulo: "o frete", reais: true },
+  instalacao: { campo: "instalacaoCentavos", rotulo: "a instalação", reais: true },
+  custoCompra: { campo: "custoCompraCentavos", rotulo: "o custo de compra", reais: true },
+};
+
+async function categoriaDeProduto(nome: string): Promise<{ categoria: string; quantidade: number } | { erro: string }> {
+  const grupos = await prisma.produto.groupBy({ by: ["categoria"], _count: true });
+  const alvo = semAcento(nome);
+  const achada = grupos.find((g) => semAcento(g.categoria) === alvo) ?? grupos.find((g) => semAcento(g.categoria).includes(alvo));
+  if (!achada) return { erro: `Não achei a categoria "${nome}". As categorias são: ${grupos.map((g) => g.categoria).join(", ")}.` };
+  return { categoria: achada.categoria, quantidade: achada._count };
+}
+
+/** Post pra publicar/agendar/cancelar, já conferido; texto = o que deu errado. */
+async function postParaPublicar(args: ArgsFerramenta, ctx: CtxFerramenta) {
+  const a = args as { numero?: number; quando?: string; instagram?: boolean; facebook?: boolean; cancelar?: boolean };
+  const select = { id: true, numero: true, status: true, publicarNoInstagram: true, publicarNoFacebook: true } as const;
+  const post = a.numero
+    ? await prisma.postagem.findUnique({ where: { numero: a.numero }, select })
+    : await prisma.postagem.findFirst({ where: { criadoPorId: ctx.usuarioId, status: { not: "PUBLICADO" } }, orderBy: { criadoEm: "desc" }, select });
+  if (!post) return a.numero ? `Não achei o post #${a.numero}.` : "Não achei nenhum post seu pra publicar no Marketing.";
+  if (post.status === "PUBLICADO" || post.status === "PUBLICANDO") return `O post #${post.numero} já foi publicado (ou está sendo publicado agora).`;
+  if (a.cancelar) return { id: post.id, numero: post.numero, cancelar: true as const, quando: null, destinos: { instagram: false, facebook: false } };
+  if (!(await resumoDaConexao())) return "O CRM ainda não está conectado à Meta — conecte em Configurações → Instagram e Facebook.";
+  // Escolheu um só ("só no Instagram"): o outro fica de fora; sem escolha, vale o que está no post.
+  const destinos =
+    a.instagram === undefined && a.facebook === undefined
+      ? { instagram: post.publicarNoInstagram, facebook: post.publicarNoFacebook }
+      : { instagram: Boolean(a.instagram), facebook: Boolean(a.facebook) };
+  if (!destinos.instagram && !destinos.facebook) return "Escolha o Instagram, o Facebook ou os dois.";
+  let quando: Date | null = null;
+  if (a.quando?.trim()) {
+    quando = parseDataHoraBrasilia(a.quando.trim());
+    if (Number.isNaN(quando.getTime())) return "Não entendi o horário — use AAAA-MM-DDTHH:mm.";
+    if (quando.getTime() < Date.now() + 60_000) return "O horário do agendamento tem que ser daqui a pelo menos 1 minuto (pra publicar já, deixe sem horário).";
+  }
+  return { id: post.id, numero: post.numero, cancelar: false as const, quando, destinos };
+}
+
+/** Usuário do CRM pelo nome ou apelido (ex.: "Dani"). */
+async function usuarioPeloNome(nome: string): Promise<{ id: string; nome: string }> {
+  const alvo = semAcento(nome);
+  const usuarios = await prisma.user.findMany({ select: { id: true, nome: true, username: true } });
+  const achados = usuarios.filter((u) => {
+    const nomes = [semAcento(u.nome), semAcento(u.username)];
+    return nomes.some((n) => n === alvo || n.includes(alvo) || (n.split(" ")[0].length >= 3 && alvo.includes(n.split(" ")[0])));
+  });
+  if (achados.length === 1) return { id: achados[0].id, nome: achados[0].nome };
+  throw new Error(
+    achados.length === 0 ? `Não achei ninguém da equipe chamado "${nome}". A equipe: ${usuarios.map((u) => u.nome).join(", ")}.` : `Mais de uma pessoa bate com "${nome}": ${achados.map((u) => u.nome).join(", ")}.`,
+  );
 }
 
 /** Usado pelas ferramentas de card de produto — aceita IDs já conhecidos ou um termo de busca livre. */
@@ -1715,6 +2077,7 @@ const FERRAMENTAS: Ferramenta[] = [
         numero: { type: "integer", description: "Número do orçamento (ex: 8), alternativa ao orcamentoId" },
         telefone: { type: "string", description: "Com DDD, só números — copie exatamente se o usuário informou um; não invente" },
         paraMim: { type: "boolean", description: "true quando o pedido é pra mandar pro WhatsApp de quem está pedindo (não pro cliente do orçamento)" },
+        apresentacao: { type: "boolean", description: "true pra mandar a APRESENTAÇÃO do orçamento (PDF 16:9 no modelo da Legaus Kids) em vez do PDF do orçamento" },
       },
     },
     // Mandar pro cliente sempre confirma; "pra mim" pelo Telegram é só
@@ -1724,7 +2087,7 @@ const FERRAMENTAS: Ferramenta[] = [
       return !(a.paraMim && !a.telefone && conversaNoTelegram(ctx));
     },
     async descreverAcao(args, ctx) {
-      const a = args as { orcamentoId?: string; numero?: number; paraMim?: boolean; telefone?: string };
+      const a = args as { orcamentoId?: string; numero?: number; paraMim?: boolean; telefone?: string; apresentacao?: boolean };
       const orcamento = await resolverOrcamento(a);
       if (!orcamento) return "orçamento não encontrado";
       const total = calcularTotalCentavos(orcamento.itens, orcamento.descontoCentavos);
@@ -1732,17 +2095,17 @@ const FERRAMENTAS: Ferramenta[] = [
       // 2026-10-14 dizia "pro WhatsApp de você" e foi pra cliente).
       const telefone = (a.telefone || (a.paraMim ? ctx.telefoneOrigem : orcamento.contato?.telefone || ctx.telefoneOrigem) || "").replace(/\D/g, "");
       const quem = a.paraMim && !a.telefone ? "o seu WhatsApp" : `o WhatsApp de ${a.telefone ? "quem você indicou" : (orcamento.contato?.nome ?? "cliente sem nome")}`;
-      return `enviar o orçamento #${String(orcamento.numero).padStart(4, "0")} (${centavosParaReais(total)}), com o PDF, para ${quem}${telefone ? ` — ${telefoneLegivel(telefone)}` : " (sem telefone!)"}`;
+      return `enviar ${a.apresentacao ? "a apresentação do" : "o"} orçamento #${String(orcamento.numero).padStart(4, "0")} (${centavosParaReais(total)}), com o PDF, para ${quem}${telefone ? ` — ${telefoneLegivel(telefone)}` : " (sem telefone!)"}`;
     },
     async executar(args, ctx) {
-      const { telefone, paraMim } = args as { telefone?: string; paraMim?: boolean };
+      const { telefone, paraMim, apresentacao } = args as { telefone?: string; paraMim?: boolean; apresentacao?: boolean };
       const orcamento = await resolverOrcamento(args as { orcamentoId?: string; numero?: number });
       if (!orcamento) throw new Error("Orçamento não encontrado.");
       // "Pra mim" NUNCA cai no telefone do cliente: no Telegram o PDF vai no
       // próprio chat; sem WhatsApp de quem pediu (chat do CRM), não manda.
       if (paraMim && !telefone && !ctx.telefoneOrigem) {
         if (conversaNoTelegram(ctx)) {
-          entregarNoChat(ctx, { tipo: "orcamento-pdf", orcamentoId: orcamento.id });
+          entregarNoChat(ctx, { tipo: apresentacao ? "apresentacao-pdf" : "orcamento-pdf", orcamentoId: orcamento.id });
           return { entregueAquiNoChat: true, numero: orcamento.numero };
         }
         throw new Error("Nesta conversa não tenho um WhatsApp seu pra mandar — use obter_link_pdf_orcamento pra mostrar o PDF aqui.");
@@ -1751,7 +2114,7 @@ const FERRAMENTAS: Ferramenta[] = [
       if (telefoneFinal.length < 10) throw new Error("Não tenho um telefone válido pra esse cliente.");
 
       // Só o PDF e a mensagem, sem o link do CRM (pedido do Marcos, 2026-10-14).
-      const texto = textoEnvioOrcamentoWhatsApp(orcamento.numero);
+      const texto = apresentacao ? textoEnvioApresentacaoWhatsApp(orcamento.numero) : textoEnvioOrcamentoWhatsApp(orcamento.numero);
 
       const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: telefoneFinal, nomeContato: orcamento.contato?.nome });
       await registrarMensagem({
@@ -1759,8 +2122,8 @@ const FERRAMENTAS: Ferramenta[] = [
         texto,
         direcao: "SAIDA",
         origem: "SISTEMA",
-        anexoUrl: `${URL_BASE}/api/pdf/orcamento/${orcamento.id}`,
-        anexoNome: nomeArquivoOrcamento(orcamento.numero),
+        anexoUrl: `${URL_BASE}/api/pdf/orcamento/${orcamento.id}${apresentacao ? "/apresentacao" : ""}`,
+        anexoNome: apresentacao ? nomeArquivoApresentacao(orcamento.numero) : nomeArquivoOrcamento(orcamento.numero),
         anexoMimetype: "application/pdf",
       });
       return { enviado: true, numero: orcamento.numero, para: paraMim ? "seu WhatsApp" : (orcamento.contato?.nome ?? null), telefone: telefoneLegivel(telefoneFinal) };
@@ -1929,7 +2292,7 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "mover_negocio_etapa",
-    description: "Move um negócio pra outra etapa do funil. Informe negocioId ou tituloBusca, e novaEtapaId (veja buscar_funis_etapas).",
+    description: "Move um negócio pra outra etapa do funil. Informe negocioId ou tituloBusca, e novaEtapaId (veja buscar_funis_etapas). Pra Ganho use ganhar_negocio (contrato); pra Concluído, concluir_negocio; pra Compras com pagamento caído, marcar_pagamento_identificado.",
     input_schema: {
       type: "object",
       properties: {
@@ -2100,6 +2463,595 @@ const FERRAMENTAS: Ferramenta[] = [
       return { id: resolvido.id, excluido: true };
     },
   },
+  // ——— O que a tela faz e o agente não fazia (pedido de 01/12/2026: "o agente
+  // precisa ser eu na frente do computador"): concluir, pagamento
+  // identificado, Ganho com contrato, contratos, checklist, financeiro,
+  // produtos, posts, atendimento e pauta. ———
+  {
+    name: "concluir_negocio",
+    description:
+      "Botão Concluído do negócio: leva pra etapa final do funil (no pós-venda, depois da Avaliação). reabrir:true desfaz (volta pra última etapa em andamento, sem recriar tarefa). Informe negocioId ou tituloBusca.",
+    input_schema: {
+      type: "object",
+      properties: {
+        negocioId: { type: "string" },
+        tituloBusca: { type: "string" },
+        reabrir: { type: "boolean", description: "true pra desfazer o Concluído" },
+      },
+    },
+    validar: (args) => erroDoNegocioDoFunil(args, { tipo: "CONCLUIDO" }, "a etapa Concluído"),
+    async executar(args) {
+      const a = args as { negocioId?: string; tituloBusca?: string; reabrir?: boolean };
+      const id = await idDoNegocioDoFunil(a, { tipo: "CONCLUIDO" }, "a etapa Concluído");
+      if (a.reabrir) await reabrirNegocioConcluido(id);
+      else await concluirNegocio(id);
+      return ondeEstaONegocio(id);
+    },
+  },
+  {
+    name: "marcar_pagamento_identificado",
+    description:
+      "Botão Pagamento identificado do pós-venda: o pagamento do cliente caiu — o negócio avança pra Compras e nasce a tarefa \"Iniciar compras\". É do negócio de pós-venda (a venda do mesmo projeto tem o mesmo título; a ferramenta acha o certo). Informe negocioId ou tituloBusca.",
+    input_schema: { type: "object", properties: { negocioId: { type: "string" }, tituloBusca: { type: "string" } } },
+    validar: (args) => erroDoNegocioDoFunil(args, { nome: "Compras" }, "a etapa Compras (pós-venda)"),
+    async executar(args) {
+      const id = await idDoNegocioDoFunil(args, { nome: "Compras" }, "a etapa Compras (pós-venda)");
+      await marcarPagamentoIdentificado(id);
+      return { ...(await ondeEstaONegocio(id)), tarefaCriada: "Iniciar compras" };
+    },
+  },
+  {
+    name: "ganhar_negocio",
+    description:
+      "Botão Ganho do negócio de venda, igual à tela: confere os dados do contrato, grava no cadastro o que foi dito, move pra Ganho (o pós-venda e as tarefas automáticas nascem) e gera o contrato em RASCUNHO. O formulário já vem do cadastro do cliente e do negócio — passe só o que o usuário disse ou corrigiu. Se faltar dado, a ferramenta diz o quê: pergunte tudo de uma vez. semContrato:true só quando o usuário disser que essa venda não tem contrato (o pós-venda nasce em Pagamento). Use esta, e não mover_negocio_etapa, pra marcar como Ganho. Ação sensível — pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        negocioId: { type: "string" },
+        tituloBusca: { type: "string" },
+        semContrato: { type: "boolean" },
+        ...PROPRIEDADES_CONTRATO,
+      },
+    },
+    sensivel: true,
+    async validar(args) {
+      const a = args as ArgsContrato & { negocioId?: string; tituloBusca?: string; semContrato?: boolean };
+      const r = await negocioDoFunilCom({ tipo: "GANHO" }, "a etapa Ganho", a.negocioId, a.tituloBusca);
+      if ("erro" in r) return r.erro;
+      if (a.semContrato) return null;
+      const v = await contratoDoNegocio(r.id, a);
+      return "faltando" in v ? faltouNoContrato(v.faltando) : null;
+    },
+    async descreverAcao(args) {
+      const a = args as ArgsContrato & { negocioId?: string; tituloBusca?: string; semContrato?: boolean };
+      const r = await negocioDoFunilCom({ tipo: "GANHO" }, "a etapa Ganho", a.negocioId, a.tituloBusca);
+      if ("erro" in r) return "negócio não encontrado com clareza";
+      const { titulo } = await prisma.negocio.findUniqueOrThrow({ where: { id: r.id }, select: { titulo: true } });
+      if (a.semContrato) return `marcar o negócio "${titulo}" como Ganho, sem contrato`;
+      const v = await contratoDoNegocio(r.id, a);
+      return "faltando" in v ? `marcar o negócio "${titulo}" como Ganho` : `marcar o negócio "${titulo}" como Ganho e gerar o contrato em rascunho — ${resumoDoContrato(v.dados)}`;
+    },
+    async executar(args) {
+      const a = args as ArgsContrato & { negocioId?: string; tituloBusca?: string; semContrato?: boolean };
+      const id = await idDoNegocioDoFunil(a, { tipo: "GANHO" }, "a etapa Ganho");
+      const { funilId } = await prisma.negocio.findUniqueOrThrow({ where: { id }, select: { funilId: true } });
+      const ganho = await prisma.etapa.findFirstOrThrow({ where: { funilId, tipo: "GANHO" } });
+      if (a.semContrato) {
+        await moverNegocio(id, ganho.id, { semContrato: true });
+        return { ...(await ondeEstaONegocio(id)), contrato: "sem contrato" };
+      }
+      const v = await contratoDoNegocio(id, a);
+      if ("faltando" in v) throw new Error(faltouNoContrato(v.faltando));
+      await guardarDadosDoContratoNoCadastro(id, v.dados);
+      const { contratoId } = await moverNegocio(id, ganho.id, { empresaEmissora: v.dados.empresaEmissora, dadosContrato: v.dados });
+      return { ...(await ondeEstaONegocio(id)), ...(contratoId ? await linksDoContrato(contratoId) : {}) };
+    },
+  },
+  {
+    name: "gerar_contrato",
+    description:
+      "Gera o contrato de um negócio em RASCUNHO, como o \"Gerar contrato\" da tela: o formulário vem do cadastro do cliente e do negócio (e do último orçamento, se o negócio não diz o produto) — passe só o que o usuário disse ou corrigiu; o que for dito volta pro cadastro. Se faltar dado, a ferramenta diz o quê: pergunte tudo de uma vez. Pra marcar o negócio como Ganho junto, use ganhar_negocio. finalizar:true já tira a marca de rascunho do PDF. mandarPdf:true entrega o PDF aqui no chat (Telegram).",
+    input_schema: {
+      type: "object",
+      properties: {
+        negocioId: { type: "string" },
+        tituloBusca: { type: "string" },
+        finalizar: { type: "boolean" },
+        mandarPdf: { type: "boolean" },
+        ...PROPRIEDADES_CONTRATO,
+      },
+    },
+    async validar(args) {
+      const erro = await validarNegocioClaro(args);
+      if (erro) return erro;
+      const a = args as ArgsContrato & { negocioId?: string; tituloBusca?: string };
+      const v = await contratoDoNegocio(await idDoNegocio(a.negocioId, a.tituloBusca), a);
+      return "faltando" in v ? faltouNoContrato(v.faltando) : null;
+    },
+    async executar(args, ctx) {
+      const a = args as ArgsContrato & { negocioId?: string; tituloBusca?: string; finalizar?: boolean; mandarPdf?: boolean };
+      const id = await idDoNegocio(a.negocioId, a.tituloBusca);
+      const v = await contratoDoNegocio(id, a);
+      if ("faltando" in v) throw new Error(faltouNoContrato(v.faltando));
+      await guardarDadosDoContratoNoCadastro(id, v.dados);
+      const contrato = await gerarContrato(id, prisma, { dados: v.dados });
+      if (a.finalizar) await finalizarContrato(contrato.id);
+      const pdfAquiNoChat = a.mandarPdf ? entregarContratoNoChat(ctx, contrato.id) : false;
+      return { ...(await linksDoContrato(contrato.id)), ...(a.mandarPdf ? { pdfAquiNoChat } : {}) };
+    },
+  },
+  {
+    name: "atualizar_contrato",
+    description:
+      "Mexe num contrato que já existe (pelo número, pelo id ou pelo negócio — o mais recente dele): corrige dados do formulário (o texto é refeito; mudanças feitas à mão no texto se perdem), finaliza (tira a marca de rascunho), reabre pra editar, ou muda a situação (enviado, assinado, cancelado). Contrato finalizado precisa de acao reabrir pra corrigir dados. mandarPdf:true entrega o PDF aqui no chat (Telegram). Cancelar pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        contratoId: { type: "string" },
+        numero: { type: "integer", description: "Número do contrato" },
+        negocioBusca: { type: "string", description: "Título do negócio, alternativa ao número" },
+        acao: { type: "string", enum: ["finalizar", "reabrir", "enviado", "assinado", "cancelado"] },
+        mandarPdf: { type: "boolean" },
+        ...PROPRIEDADES_CONTRATO,
+      },
+    },
+    async sensivelSe(args) {
+      return (args as { acao?: string }).acao === "cancelado";
+    },
+    async validar(args) {
+      const c = await contratoDaBusca(args);
+      return typeof c === "string" ? c : null;
+    },
+    async descreverAcao(args) {
+      const c = await contratoDaBusca(args);
+      return typeof c === "string" ? c : `cancelar o contrato nº ${c.numero} (${c.negocio.titulo})`;
+    },
+    async executar(args, ctx) {
+      const a = args as ArgsContrato & { acao?: "finalizar" | "reabrir" | "enviado" | "assinado" | "cancelado"; mandarPdf?: boolean };
+      const c = await contratoDaBusca(args);
+      if (typeof c === "string") throw new Error(c);
+      const erroDe = (r: { ok: true } | { error: string }) => {
+        if ("error" in r) throw new Error(r.error);
+      };
+      if (a.acao === "reabrir") erroDe(await reabrirContrato(c.id));
+      if (mudaDadosDoContrato(a)) {
+        const base = (c.dados as unknown as DadosContrato | null) ?? (await dadosIniciaisContrato(c.negocioId, c.empresaEmissora as ChaveEmpresaEmissora)).dados;
+        const r = await atualizarDadosDoContrato(c.id, comOQueFoiDito(base, a));
+        if ("error" in r) throw new Error(r.campos ? faltouNoContrato(Object.values(r.campos).filter((m): m is string => Boolean(m))) : `${r.error} (use acao reabrir).`);
+      }
+      if (a.acao === "finalizar") erroDe(await finalizarContrato(c.id));
+      const status = { enviado: "ENVIADO", assinado: "ASSINADO", cancelado: "CANCELADO" } as const;
+      if (a.acao && a.acao in status) await atualizarStatusContrato(c.id, status[a.acao as keyof typeof status]);
+      const pdfAquiNoChat = a.mandarPdf ? entregarContratoNoChat(ctx, c.id) : false;
+      return { ...(await linksDoContrato(c.id)), negocio: c.negocio.titulo, ...(a.mandarPdf ? { pdfAquiNoChat } : {}) };
+    },
+  },
+  {
+    name: "enviar_contrato_whatsapp",
+    description:
+      "Manda o PDF do contrato pelo WhatsApp — por padrão pro cliente do negócio (contrato em rascunho não vai pro cliente: finalize antes com atualizar_contrato). paraMim:true manda pro WhatsApp de quem pediu (no Telegram o PDF chega aqui no chat). mensagem é o texto que vai junto (padrão: \"Segue o contrato nº X para conferência e assinatura.\"). Contrato gerado que vai pro cliente passa a Enviado. Nunca invente telefone. Ação sensível — pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        contratoId: { type: "string" },
+        numero: { type: "integer" },
+        negocioBusca: { type: "string" },
+        telefone: { type: "string", description: "Com DDD, só se o usuário informou" },
+        paraMim: { type: "boolean" },
+        mensagem: { type: "string" },
+      },
+    },
+    async sensivelSe(args, ctx) {
+      const a = args as { paraMim?: boolean; telefone?: string };
+      return !(a.paraMim && !a.telefone && conversaNoTelegram(ctx));
+    },
+    async validar(args, ctx) {
+      const erroTelefone = await validarTelefoneInformado(args, ctx);
+      if (erroTelefone) return erroTelefone;
+      const c = await contratoDaBusca(args);
+      if (typeof c === "string") return c;
+      if (c.status === "RASCUNHO" && !(args as { paraMim?: boolean }).paraMim) {
+        return `O contrato nº ${c.numero} ainda é rascunho (o PDF sai com a marca RASCUNHO). Pergunte se pode finalizar (atualizar_contrato com acao finalizar) antes de mandar pro cliente.`;
+      }
+      return null;
+    },
+    async descreverAcao(args, ctx) {
+      const a = args as { telefone?: string; paraMim?: boolean };
+      const c = await contratoDaBusca(args);
+      if (typeof c === "string") return c;
+      const telefone = (a.telefone || (a.paraMim ? ctx.telefoneOrigem : c.negocio.contato?.telefone) || "").replace(/\D/g, "");
+      const quem = a.paraMim && !a.telefone ? "o seu WhatsApp" : `o WhatsApp de ${a.telefone ? "quem você indicou" : (c.negocio.contato?.nome ?? "cliente sem nome")}`;
+      return `enviar o contrato nº ${c.numero} (${c.negocio.titulo}), com o PDF, para ${quem}${telefone ? ` — ${telefoneLegivel(telefone)}` : " (sem telefone!)"}`;
+    },
+    async executar(args, ctx) {
+      const a = args as { telefone?: string; paraMim?: boolean; mensagem?: string };
+      const c = await contratoDaBusca(args);
+      if (typeof c === "string") throw new Error(c);
+      if (a.paraMim && !a.telefone && !ctx.telefoneOrigem) {
+        if (entregarContratoNoChat(ctx, c.id)) return { entregueAquiNoChat: true, numero: c.numero };
+        throw new Error(`Nesta conversa não tenho um WhatsApp seu — mostre o link do PDF: ${URL_BASE}/api/pdf/contrato/${c.id}`);
+      }
+      const telefoneFinal = (a.telefone || (a.paraMim ? ctx.telefoneOrigem : c.negocio.contato?.telefone) || "").replace(/\D/g, "");
+      if (telefoneFinal.length < 10) throw new Error("Não tenho um telefone válido do cliente desse contrato — peça o número.");
+      const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: telefoneFinal, nomeContato: a.paraMim ? undefined : c.negocio.contato?.nome });
+      await registrarMensagem({
+        conversaId: conversa.id,
+        texto: a.mensagem?.trim() || `Segue o contrato nº ${c.numero} para conferência e assinatura.`,
+        direcao: "SAIDA",
+        origem: "SISTEMA",
+        anexoUrl: `${URL_BASE}/api/pdf/contrato/${c.id}`,
+        anexoNome: `contrato-${c.numero}.pdf`,
+        anexoMimetype: "application/pdf",
+      });
+      if (!a.paraMim && c.status === "GERADO") await atualizarStatusContrato(c.id, "ENVIADO");
+      return { enviado: true, numero: c.numero, para: a.paraMim ? "seu WhatsApp" : (c.negocio.contato?.nome ?? null), telefone: telefoneLegivel(telefoneFinal) };
+    },
+  },
+  {
+    name: "checklist",
+    description:
+      "Checklist de uma tarefa ou de um negócio (o do negócio é o da etapa em que ele está): listar, adicionar itens, marcar ou desmarcar como feito, remover. Itens pelo texto (aproximado) ou pelo número da lista. Informe alvo e a tarefa (tarefaId ou busca pelo título) ou o negócio (negocioId ou busca).",
+    input_schema: {
+      type: "object",
+      properties: {
+        alvo: { type: "string", enum: ["tarefa", "negocio"] },
+        tarefaId: { type: "string" },
+        negocioId: { type: "string" },
+        busca: { type: "string", description: "Título da tarefa ou do negócio" },
+        acao: { type: "string", enum: ["listar", "adicionar", "marcar", "desmarcar", "remover"] },
+        itens: { type: "array", items: { type: "string" }, description: "Textos dos itens novos (adicionar) ou o texto/número de cada item (marcar, desmarcar, remover)" },
+      },
+      required: ["alvo", "acao"],
+    },
+    async executar(args) {
+      const a = args as { alvo: "tarefa" | "negocio"; tarefaId?: string; negocioId?: string; busca?: string; acao: string; itens?: string[] };
+      type Item = { id: string; texto: string; concluido: boolean };
+      const select = { id: true, texto: true, concluido: true } as const;
+      let de: string;
+      let carregar: () => Promise<Item[]>;
+      let adicionar: (texto: string) => Promise<unknown>;
+      let alternar: (id: string) => Promise<unknown>;
+      let excluir: (id: string) => Promise<unknown>;
+      if (a.alvo === "tarefa") {
+        const r = await resolverPorBusca(a.tarefaId, a.busca, buscarTarefasSimilarIds);
+        if (!r) throw new Error(`Não achei nenhuma tarefa parecida com "${a.busca ?? ""}".`);
+        if ("ambiguo" in r) return { ambiguo: true, opcoes: await prisma.tarefa.findMany({ where: { id: { in: r.ids } }, select: { id: true, titulo: true } }) };
+        const t = await prisma.tarefa.findUniqueOrThrow({ where: { id: r.id }, select: { id: true, titulo: true } });
+        de = `tarefa "${t.titulo}"`;
+        carregar = () => prisma.itemChecklistTarefa.findMany({ where: { tarefaId: t.id }, orderBy: { ordem: "asc" }, select });
+        adicionar = (texto) => adicionarItemChecklist(t.id, texto);
+        alternar = alternarItemChecklist;
+        excluir = excluirItemChecklist;
+      } else {
+        const r = await negocioDaBusca(a.negocioId, a.busca);
+        if (!r) throw new Error(`Não achei nenhum negócio parecido com "${a.busca ?? ""}".`);
+        if ("ambiguo" in r) return { ambiguo: true, opcoes: await prisma.negocio.findMany({ where: { id: { in: r.ids } }, select: { id: true, titulo: true } }) };
+        const n = await prisma.negocio.findUniqueOrThrow({ where: { id: r.id }, select: { id: true, titulo: true, etapaId: true, etapa: { select: { nome: true } } } });
+        de = `negócio "${n.titulo}" (etapa ${n.etapa.nome})`;
+        carregar = () => prisma.itemChecklistNegocio.findMany({ where: { negocioId: n.id, etapaId: n.etapaId }, orderBy: { ordem: "asc" }, select });
+        adicionar = (texto) => adicionarItemChecklistNegocio(n.id, n.etapaId, texto);
+        alternar = alternarItemChecklistNegocio;
+        excluir = excluirItemChecklistNegocio;
+      }
+      const pedidos = (a.itens ?? []).map((t) => t.trim()).filter(Boolean);
+      const naoAchei: string[] = [];
+      if (a.acao === "adicionar") {
+        for (const texto of pedidos) await adicionar(texto);
+      } else if (a.acao !== "listar") {
+        const lista = await carregar();
+        for (const pedido of pedidos) {
+          const item = itemDoChecklist(lista, pedido);
+          if (!item) {
+            naoAchei.push(pedido);
+          } else if (a.acao === "remover") {
+            await excluir(item.id);
+          } else if ((a.acao === "marcar") !== item.concluido) {
+            await alternar(item.id);
+          }
+        }
+      }
+      const lista = await carregar();
+      return { de, itens: lista.length ? lista.map((i, n) => `${n + 1}. ${i.concluido ? "✅" : "⬜"} ${i.texto}`) : "checklist vazio", ...(naoAchei.length ? { naoAchei } : {}) };
+    },
+  },
+  {
+    name: "consultar_financeiro",
+    description:
+      "Números do financeiro, como o Dashboard da tela: entradas, saídas e resultado de CAIXA de um mês ou ano (dos extratos importados, com o rateio entre projetos e centros de custo), DRE, gastos por centro de custo, resultado por projeto (recebido, custos, margem, a receber) e comparação com o período anterior — mais as despesas lançadas que ainda não apareceram no extrato. Com negocioBusca: o resultado de UM projeto (venda + pós-venda) em todo o tempo. Sempre diga até que dia vai o extrato importado (extratoAte): o mês pode estar incompleto. Sem mes/ano = mês atual.",
+    input_schema: {
+      type: "object",
+      properties: {
+        mes: { type: "string", description: "AAAA-MM" },
+        ano: { type: "string", description: "AAAA, pro ano inteiro" },
+        negocioBusca: { type: "string", description: "Título do negócio/projeto pra ver só ele" },
+      },
+    },
+    async executar(args) {
+      const a = args as { mes?: string; ano?: string; negocioBusca?: string };
+      if (a.negocioBusca?.trim()) return resultadoDoProjeto(a.negocioBusca);
+      const periodo = resolverPeriodoFinanceiro({ mes: a.mes, ano: a.ano });
+      const d = await getDashboardFinanceiro(periodo);
+      const reais = (c: number) => centavosParaReais(c);
+      const linhas = (l: { nome: string; valorCentavos: number; percentual: number }[], n: number) => l.slice(0, n).map((c) => `${c.nome}: ${reais(c.valorCentavos)} (${c.percentual}%)`);
+      const lancadas = await prisma.despesa.groupBy({
+        by: ["categoriaId"],
+        where: { data: { gte: periodo.inicio, lt: periodo.fim }, status: { in: ["A_CONFIRMAR", "AGUARDANDO_CONCILIACAO"] } },
+        _sum: { valorCentavos: true },
+      });
+      const categorias = new Map(
+        (await prisma.centroCusto.findMany({ where: { id: { in: lancadas.map((l) => l.categoriaId).filter((id): id is string => Boolean(id)) } }, select: { id: true, nome: true } })).map((c) => [c.id, c.nome]),
+      );
+      const totalLancadas = lancadas.reduce((s, l) => s + (l._sum.valorCentavos ?? 0), 0);
+      return {
+        periodo: periodo.rotulo,
+        entradas: reais(d.atual.entradasCentavos),
+        saidas: reais(d.atual.saidasCentavos),
+        resultado: reais(d.atual.resultadoCentavos),
+        margem: d.atual.margemPercentual != null ? `${d.atual.margemPercentual}%` : null,
+        aClassificar: { entradas: reais(d.atual.aClassificar.entradasCentavos), saidas: reais(d.atual.aClassificar.saidasCentavos), lancamentos: d.atual.aClassificar.lancamentos },
+        dre: Object.fromEntries(Object.entries(d.atual.dre).map(([k, v]) => [k.replace(/Centavos$/, ""), typeof v === "number" ? reais(v) : v])),
+        despesasPorCentro: linhas(d.atual.despesasPorCentro, 12),
+        receitasPorCentro: linhas(d.atual.receitasPorCentro, 8),
+        projetos: d.projetos.slice(0, 15).map((p) => ({
+          projeto: p.titulo,
+          cliente: p.contatoNome,
+          recebido: reais(p.recebidoCentavos),
+          custos: reais(p.custosCentavos),
+          margem: reais(p.margemCentavos),
+          aReceber: reais(p.aReceberCentavos),
+          etapa: p.etapa,
+        })),
+        periodoAnterior: { periodo: periodo.anterior.rotulo, entradas: reais(d.anterior.entradasCentavos), saidas: reais(d.anterior.saidasCentavos), resultado: reais(d.anterior.resultadoCentavos) },
+        despesasLancadasAindaSemExtrato: {
+          total: reais(totalLancadas),
+          porCategoria: lancadas
+            .sort((x, y) => (y._sum.valorCentavos ?? 0) - (x._sum.valorCentavos ?? 0))
+            .map((l) => `${(l.categoriaId && categorias.get(l.categoriaId)) || "sem categoria"}: ${reais(l._sum.valorCentavos ?? 0)}`),
+        },
+        extratoAte: d.cobertura.ultimoLancamento ? dataBR(diaBrasilia(d.cobertura.ultimoLancamento)) : "nenhum extrato importado",
+      };
+    },
+  },
+  {
+    name: "excluir_despesa",
+    description:
+      "Exclui uma despesa lançada (módulo Despesas) por engano ou em duplicidade — só as que ainda não foram conciliadas com o extrato. Informe despesaId ou o que a identifique: fornecedor, valor e/ou data (AAAA-MM-DD). Ação sensível — pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        despesaId: { type: "string" },
+        fornecedor: { type: "string" },
+        valorReais: { type: "number" },
+        data: { type: "string", description: "AAAA-MM-DD" },
+      },
+    },
+    sensivel: true,
+    async validar(args) {
+      const d = await despesaDaBusca(args);
+      return typeof d === "string" ? d : null;
+    },
+    async descreverAcao(args) {
+      const d = await despesaDaBusca(args);
+      return typeof d === "string" ? d : `excluir a despesa de ${centavosParaReais(d.valorCentavos)} em ${d.fornecedor} (${dataBR(diaBrasilia(d.data))}${d.categoria ? `, ${d.categoria.nome}` : ""})`;
+    },
+    async executar(args) {
+      const d = await despesaDaBusca(args);
+      if (typeof d === "string") throw new Error(d);
+      await excluirDespesa(d.id);
+      return { excluida: true, valor: centavosParaReais(d.valorCentavos), fornecedor: d.fornecedor };
+    },
+  },
+  {
+    name: "excluir_produto",
+    description:
+      "Exclui um produto do catálogo (cadastro errado ou duplicado). Orçamentos que já usam o produto continuam com o item (nome e preço) — só perdem a ligação com o catálogo. Se o produto só saiu de linha, prefira inativar (atualizar_produto com ativo:false). Ação sensível — pede confirmação.",
+    input_schema: { type: "object", properties: { produtoId: { type: "string" }, nomeBusca: { type: "string" } } },
+    sensivel: true,
+    async validar(args) {
+      const p = await produtoClaro(args);
+      return typeof p === "string" ? p : null;
+    },
+    async descreverAcao(args) {
+      const p = await produtoClaro(args);
+      if (typeof p === "string") return p;
+      const usos = await prisma.orcamentoItem.count({ where: { produtoId: p.id } });
+      return `excluir o produto "${p.nome}" do catálogo${usos ? ` — ele está em ${usos} item(ns) de orçamento, que continuam com o nome e o preço` : ""}`;
+    },
+    async executar(args) {
+      const p = await produtoClaro(args);
+      if (typeof p === "string") throw new Error(p);
+      await excluirProduto(p.id);
+      return { excluido: p.nome };
+    },
+  },
+  {
+    name: "preco_em_massa",
+    description:
+      "Aplica um valor em TODOS os produtos de uma categoria, como o \"Aplicar em massa\" da tela de Produtos, e recalcula o preço de venda de cada um. Campos: markup (% sobre o total da compra — 100 = vende pelo dobro, 190 = 2,9×), imposto (%), ipi (%), outros (%), frete (R$ por unidade de referência), instalacao (R$), custoCompra (R$). Ação sensível — pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        categoria: { type: "string" },
+        campo: { type: "string", enum: Object.keys(CAMPOS_EM_MASSA) },
+        valor: { type: "number", description: "Percentual (markup, imposto, ipi, outros) ou reais (frete, instalacao, custoCompra)" },
+      },
+      required: ["categoria", "campo", "valor"],
+    },
+    sensivel: true,
+    async validar(args) {
+      const a = args as { categoria: string; campo: string; valor: number };
+      if (!(a.campo in CAMPOS_EM_MASSA)) return `Campo inválido: use ${Object.keys(CAMPOS_EM_MASSA).join(", ")}.`;
+      if (!Number.isFinite(a.valor) || a.valor < 0) return "Valor inválido.";
+      const c = await categoriaDeProduto(a.categoria);
+      return "erro" in c ? c.erro : null;
+    },
+    async descreverAcao(args) {
+      const a = args as { categoria: string; campo: keyof typeof CAMPOS_EM_MASSA; valor: number };
+      const c = await categoriaDeProduto(a.categoria);
+      if ("erro" in c) return c.erro;
+      const { rotulo, reais } = CAMPOS_EM_MASSA[a.campo];
+      return `mudar ${rotulo} de todos os ${c.quantidade} produtos da categoria "${c.categoria}" para ${reais ? centavosParaReais(reaisParaCentavos(a.valor)) : `${a.valor}%`} e recalcular o preço de venda de cada um`;
+    },
+    async executar(args) {
+      const a = args as { categoria: string; campo: keyof typeof CAMPOS_EM_MASSA; valor: number };
+      const c = await categoriaDeProduto(a.categoria);
+      if ("erro" in c) throw new Error(c.erro);
+      const { campo, reais } = CAMPOS_EM_MASSA[a.campo];
+      const quantidade = await aplicarPrecoEmMassa(c.categoria, campo, reais ? reaisParaCentavos(a.valor) : a.valor);
+      return { categoria: c.categoria, produtos: quantidade, campo: a.campo, valor: a.valor };
+    },
+  },
+  {
+    name: "publicar_post",
+    description:
+      "Publica ou agenda um post do Marketing no Instagram e no Facebook (pela Meta), como os botões da tela: sem quando = publica agora (sai em até 1 minuto; o aviso de publicado chega no Telegram); com quando (AAAA-MM-DDTHH:mm, horário de Brasília) = agenda; cancelar:true tira o agendamento. Mandar publicar já aprova o post. instagram/facebook: só se o usuário escolher um deles. Sem número = o post mais recente seu. Ação sensível (fica público) — pede confirmação.",
+    input_schema: {
+      type: "object",
+      properties: {
+        numero: { type: "integer", description: "Número do post (#)" },
+        quando: { type: "string", description: "AAAA-MM-DDTHH:mm; vazio = agora" },
+        instagram: { type: "boolean" },
+        facebook: { type: "boolean" },
+        cancelar: { type: "boolean", description: "true pra tirar o agendamento" },
+      },
+    },
+    async sensivelSe(args) {
+      return !(args as { cancelar?: boolean }).cancelar;
+    },
+    async validar(args, ctx) {
+      const p = await postParaPublicar(args, ctx);
+      return typeof p === "string" ? p : null;
+    },
+    async descreverAcao(args, ctx) {
+      const p = await postParaPublicar(args, ctx);
+      if (typeof p === "string") return p;
+      if (p.cancelar) return `tirar o agendamento do post #${p.numero}`;
+      const onde = [p.destinos.instagram && "Instagram", p.destinos.facebook && "Facebook"].filter(Boolean).join(" e ");
+      return `${p.quando ? `agendar o post #${p.numero} para ${p.quando.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : `publicar AGORA o post #${p.numero}`} no ${onde}`;
+    },
+    async executar(args, ctx) {
+      const p = await postParaPublicar(args, ctx);
+      if (typeof p === "string") throw new Error(p);
+      if (p.cancelar) {
+        const r = await prisma.postagem.updateMany({ where: { id: p.id, status: "AGENDADO" }, data: { status: "APROVADO", agendadaPara: null } });
+        if (r.count !== 1) throw new Error("Esse post não está agendado (pode já ter sido publicado).");
+        return { post: p.numero, agendamento: "cancelado" };
+      }
+      // O relógio do servidor publica os agendados vencidos a cada minuto: "agora" = agendado pra já.
+      const r = await prisma.postagem.updateMany({
+        where: { id: p.id, status: { notIn: ["PUBLICANDO", "PUBLICADO"] } },
+        data: { status: "AGENDADO", agendadaPara: p.quando ?? new Date(), erroPublicacao: null, publicarNoInstagram: p.destinos.instagram, publicarNoFacebook: p.destinos.facebook },
+      });
+      if (r.count !== 1) throw new Error("Esse post já foi publicado (ou está sendo publicado agora).");
+      return { post: p.numero, publicacao: p.quando ? "agendada" : "sai em até 1 minuto", destinos: p.destinos, link: `${URL_BASE}/marketing/${p.id}` };
+    },
+  },
+  {
+    name: "conversa_atendimento",
+    description:
+      "Ações numa conversa do Atendimento (WhatsApp dos clientes), como os botões da tela: assumir (passa a ser sua), transferir pra outra pessoa da equipe (atendente pelo nome), devolver pra fila, ou deixar uma nota interna (só a equipe vê). Pegue o conversaId com buscar_conversas.",
+    input_schema: {
+      type: "object",
+      properties: {
+        conversaId: { type: "string" },
+        acao: { type: "string", enum: ["assumir", "transferir", "fila", "nota"] },
+        atendente: { type: "string", description: "Nome de quem vai atender (transferir)" },
+        texto: { type: "string", description: "Texto da nota interna" },
+      },
+      required: ["conversaId", "acao"],
+    },
+    async executar(args, ctx) {
+      const a = args as { conversaId: string; acao: "assumir" | "transferir" | "fila" | "nota"; atendente?: string; texto?: string };
+      const conversa = await conversaDoAtendimento(a.conversaId);
+      if (a.acao === "assumir") {
+        await assumirConversa(conversa.id, ctx.usuarioId);
+        return { assumida: true };
+      }
+      if (a.acao === "fila") {
+        await transferirConversa(conversa.id, { atendenteId: null });
+        return { naFila: true };
+      }
+      if (a.acao === "nota") {
+        if (!a.texto?.trim()) throw new Error("Diga o texto da nota.");
+        await criarNotaInterna(conversa.id, ctx.usuarioId, a.texto.trim());
+        return { notaCriada: true };
+      }
+      if (!a.atendente?.trim()) throw new Error("Diga pra quem transferir.");
+      const usuario = await usuarioPeloNome(a.atendente);
+      await transferirConversa(conversa.id, { atendenteId: usuario.id });
+      return { transferidaPara: usuario.nome };
+    },
+  },
+  {
+    name: "cancelar_mensagem_agendada",
+    description:
+      "Cancela uma mensagem de WhatsApp agendada que ainda não saiu (as da aba Atendimento ou as agendadas por aqui). busca = nome do contato, final do telefone ou trecho do texto; sem busca, lista as pendentes. Com mais de uma parecida, mostra as opções — chame de novo com mensagemId.",
+    input_schema: {
+      type: "object",
+      properties: { busca: { type: "string" }, mensagemId: { type: "string" } },
+    },
+    async executar(args) {
+      const a = args as { busca?: string; mensagemId?: string };
+      if (a.mensagemId) {
+        if (!(await cancelarMensagemAgendadaPendente(a.mensagemId))) throw new Error("Essa mensagem não está mais pendente (já saiu ou foi cancelada).");
+        return { cancelada: true };
+      }
+      const pendentes = await prisma.mensagemAgendada.findMany({
+        where: { status: "PENDENTE" },
+        orderBy: { agendadaPara: "asc" },
+        take: 60,
+        select: { id: true, texto: true, agendadaPara: true, conversa: { select: { contato: { select: { nome: true, telefone: true } } } } },
+      });
+      const comoTexto = (m: (typeof pendentes)[number]) => ({
+        mensagemId: m.id,
+        para: m.conversa.contato?.nome ?? m.conversa.contato?.telefone ?? "?",
+        quando: m.agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        texto: m.texto.slice(0, 80),
+      });
+      const busca = semAcento(a.busca ?? "");
+      if (!busca) return pendentes.length ? pendentes.map(comoTexto) : "Nenhuma mensagem agendada pendente.";
+      const digitos = busca.replace(/\D/g, "");
+      const achadas = pendentes.filter(
+        (m) =>
+          semAcento(m.conversa.contato?.nome ?? "").includes(busca) ||
+          semAcento(m.texto).includes(busca) ||
+          (digitos.length >= 4 && (m.conversa.contato?.telefone ?? "").replace(/\D/g, "").endsWith(digitos)),
+      );
+      if (achadas.length === 0) return `Nenhuma mensagem agendada pendente com "${a.busca}".`;
+      if (achadas.length > 1) return { variasParecidas: achadas.map(comoTexto) };
+      await cancelarMensagemAgendadaPendente(achadas[0].id);
+      return { cancelada: comoTexto(achadas[0]) };
+    },
+  },
+  {
+    name: "adicionar_item_pauta",
+    description:
+      "Põe um assunto na pauta de uma reunião de gestão (painel Reuniões). Sem data = a próxima reunião agendada. Pra montar a pauta inteira com os números do período, use preparar_pauta_reuniao.",
+    input_schema: {
+      type: "object",
+      properties: {
+        titulo: { type: "string" },
+        descricao: { type: "string" },
+        data: { type: "string", description: "Dia da reunião, AAAA-MM-DD" },
+      },
+      required: ["titulo"],
+    },
+    async executar(args) {
+      const a = args as { titulo: string; descricao?: string; data?: string };
+      const inicio = inicioDoDiaBrasilia(a.data ?? diaBrasilia(new Date()));
+      const reuniao = await prisma.reuniao.findFirst({
+        where: a.data ? { data: { gte: inicio, lt: new Date(inicio.getTime() + 24 * 60 * 60 * 1000) } } : { status: "AGENDADA", data: { gte: inicio } },
+        orderBy: { data: "asc" },
+      });
+      if (!reuniao) return { erro: a.data ? "Não há reunião nesse dia." : "Não há reunião agendada. Pergunte o dia, o horário e se é semanal ou mensal pra criar (preparar_pauta_reuniao)." };
+      await adicionarItemPauta(reuniao.id, { titulo: a.titulo.trim(), descricao: a.descricao?.trim() || null });
+      return {
+        reuniao: reuniao.titulo,
+        quando: reuniao.data.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        itensNaPauta: await prisma.itemPauta.count({ where: { reuniaoId: reuniao.id } }),
+      };
+    },
+  },
   {
     name: "buscar_tarefas",
     description: "Busca tarefas por título — busca aproximada tipo Google. Deixe termo vazio pra listar as pendentes mais próximas do prazo.",
@@ -2207,7 +3159,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "atualizar_tarefa",
     description:
-      "Edita título, descrição, prazo, status, categoria de compromisso, link ou o NEGÓCIO de uma tarefa já existente (novoNegocioBusca/novoNegocioId liga a outro negócio; \"nenhum\" tira). Informe tarefaId ou tituloBusca. Concluir (novoStatus CONCLUIDA) já conta no compromisso da categoria.",
+      "Edita título, descrição, prazo, status, responsável, categoria de compromisso, link ou o NEGÓCIO de uma tarefa já existente, ou aprova a que está em Aprovação (novoNegocioBusca/novoNegocioId liga a outro negócio; \"nenhum\" tira). Informe tarefaId ou tituloBusca. Concluir (novoStatus CONCLUIDA) já conta no compromisso da categoria.",
     input_schema: {
       type: "object",
       properties: {
@@ -2222,10 +3174,14 @@ const FERRAMENTAS: Ferramenta[] = [
         novoLink: { type: "string", description: "Link (ex.: da postagem)" },
         novoNegocioId: { type: "string" },
         novoNegocioBusca: { type: "string", description: "Título do negócio pra ligar a tarefa; \"nenhum\" pra desligar" },
+        novoResponsavel: { type: "string", description: "Nome de quem passa a fazer a tarefa (alguém da equipe)" },
+        aprovar: { type: "boolean", description: "Aprovar a tarefa que está em Aprovação (conclui e avisa quem pediu)" },
       },
     },
     async executar(args) {
       const a = args as {
+        novoResponsavel?: string;
+        aprovar?: boolean;
         novoNegocioId?: string;
         novoNegocioBusca?: string;
         tarefaId?: string;
@@ -2265,21 +3221,25 @@ const FERRAMENTAS: Ferramenta[] = [
         novoPrazo = new Date();
         novoPrazo.setDate(novoPrazo.getDate() + a.novoPrazoDias);
       }
+      const responsavel = a.novoResponsavel?.trim() ? await usuarioPeloNome(a.novoResponsavel) : null;
       await atualizarTarefa(resolvido.id, {
         titulo: a.novoTitulo || atual.titulo,
         negocioId,
-        responsavelId: atual.responsavelId,
+        responsavelId: responsavel?.id ?? atual.responsavelId,
         prazo: novoPrazo,
         descricao: a.novaDescricao !== undefined ? a.novaDescricao : atual.descricao,
-        status: a.novoStatus || atual.status,
+        status: a.aprovar ? atual.status : a.novoStatus || atual.status,
         categoriaId: novaCategoriaId === undefined ? atual.categoriaId : novaCategoriaId,
         link: a.novoLink !== undefined ? normalizarLink(a.novoLink) : atual.link,
       });
+      if (a.aprovar) await aprovarTarefa(resolvido.id);
       return {
+        ...(responsavel ? { responsavel: responsavel.nome } : {}),
+        ...(a.aprovar ? { aprovada: true } : {}),
         id: resolvido.id,
         titulo: a.novoTitulo || atual.titulo,
         prazo: novoPrazo.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }),
-        status: a.novoStatus || atual.status,
+        status: a.aprovar ? "CONCLUIDA" : a.novoStatus || atual.status,
       };
     },
   },
@@ -3225,7 +4185,10 @@ A data e a hora atuais (Brasília) vêm no fim destas instruções. Use pra calc
 Regras:
 - Responda sempre em português do Brasil, direto e objetivo — poucas frases, sem enrolação, como numa conversa por mensagem com o Marcos (WhatsApp ou Telegram — o canal vem no fim destas instruções).
 - A resposta vai por mensagem de verdade (WhatsApp ou Telegram) — formate no estilo do WhatsApp, não como Markdown: *asterisco simples* pra negrito (nunca **duplo**), _underline_ pra itálico, sem títulos com #, sem tabelas.
-- Você é o CRM inteiro na mão do Marcos (pedido dele de 01/12: usar todas as funções do CRM). Antes de dizer que não consegue, confira as suas ferramentas — cadastro pelo CNPJ, trocar o cliente ou o negócio de um orçamento, mudar o negócio de uma tarefa, excluir negócio, criar categoria do financeiro, cotação com a base de preços, entre outras. Se de fato não houver ferramenta, diga em uma frase o que falta e faça o mais próximo que der; nunca diga que fez sem ter feito.
+- Você é o Marcos na frente do computador (pedidos dele de 01/12: usar todas as funções do CRM; "o agente precisa ser eu"). Antes de dizer que não consegue, confira as suas ferramentas — cadastro pelo CNPJ, trocar o cliente ou o negócio de um orçamento, mudar o negócio ou o responsável de uma tarefa, aprovar tarefa, checklist, excluir negócio, Ganho com contrato, gerar/corrigir/finalizar/mandar contrato, pagamento identificado, concluir negócio, resultado do financeiro, excluir despesa, excluir produto, preço em massa, publicar/agendar post, assumir/transferir conversa e nota interna, cancelar mensagem agendada, pauta de reunião, cotação com a base de preços, entre outras. Se de fato não houver ferramenta, diga em uma frase o que falta e faça o mais próximo que der; nunca diga que fez sem ter feito.
+- No histórico, as suas respostas anteriores terminam com [registro do sistema — ferramentas que rodaram nesta resposta: ...]: é o que foi feito de verdade (confirmações com "sim" rodam a ferramenta pendente). Confie nele, não se corrija por isso e nunca escreva esse registro nas suas respostas.
+- Nota fiscal: a emissão pelo CRM ainda não está ligada (falta a conta da Focus NFe nas configurações) — diga isso em vez de tentar.
+- "Ganhou", "fechou", "marca como ganho" → ganhar_negocio (não mover_negocio_etapa): o contrato nasce junto. Dados do contrato faltando: pergunte tudo de uma vez, numa mensagem só.
 - Agregue com o seu conhecimento, sem enrolar: faça as contas, compare com o que já está no CRM (preços, cotações, histórico do cliente), aponte riscos (margem baixa, preço vencido, item que costuma faltar numa obra — frete, cola, instalação, impostos), sugira o próximo passo e escreva mensagens e textos quando pedirem. Números e preços só do CRM ou ditos pelo Marcos — estimativa, só se ele pedir, e dita como estimativa.
 - Os comandos costumam vir de um áudio transcrito, não de texto digitado com cuidado — então venha sem pontuação, com repetições, "é... tipo...", correções no meio ("não, deixa isso pra depois, na verdade quero..."), ou mais de um pedido emendado na mesma frase. Interprete a intenção real por trás da fala solta, ignore as hesitações, e priorize a versão final quando o Marcos se corrigir no meio da frase.
 - Se o áudio/comando pedir várias coisas (ex: "cria uma tarefa pra ligar pro João amanhã e já muda o negócio da Apromes pra etapa de fechamento"), execute todas em sequência, uma ferramenta por vez, sem parar no meio pra perguntar "posso continuar?" — só pare de verdade nas ferramentas sensíveis, que já pedem confirmação sozinhas.
@@ -3295,9 +4258,22 @@ async function buscarHistoricoRecente(identificador: string): Promise<Anthropic.
   const mensagens: Anthropic.MessageParam[] = [];
   for (const c of recentes.reverse()) {
     mensagens.push({ role: "user", content: c.textoComando });
-    mensagens.push({ role: "assistant", content: c.resposta! });
+    mensagens.push({ role: "assistant", content: comAcoesFeitas(c.resposta!, c.acoes) });
   }
   return mensagens;
+}
+
+/**
+ * A resposta de um comando anterior com o que rodou de verdade nele. O
+ * histórico é só texto: sem isso, um "Feito — ..." aparecia sem ferramenta
+ * nenhuma e o Sonnet 5.5 se corrigia por coisas feitas de verdade (teste de
+ * 01/12: "disse que tinha feito coisas sem chamar nenhuma ferramenta").
+ */
+function comAcoesFeitas(resposta: string, acoes: unknown): string {
+  const lista = Array.isArray(acoes) ? (acoes as AcaoAgente[]) : [];
+  if (lista.length === 0) return resposta;
+  const feitas = lista.map((a) => `${a.ferramenta} ${a.pendente ? "(esperando confirmação)" : a.ok ? "(ok)" : `(erro: ${a.erro ?? "?"})`}`);
+  return `${resposta}\n\n[registro do sistema — ferramentas que rodaram nesta resposta: ${feitas.join("; ")}]`;
 }
 
 const MEDIA_TYPES_IMAGEM = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -3364,6 +4340,20 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
   excluir_negocio: "negocios",
   buscar_contratos: "negocios",
   gerar_contrato_de_orcamento_antigo: "negocios",
+  concluir_negocio: "negocios",
+  marcar_pagamento_identificado: "negocios",
+  ganhar_negocio: "negocios",
+  gerar_contrato: "negocios",
+  atualizar_contrato: "negocios",
+  enviar_contrato_whatsapp: "negocios",
+  consultar_financeiro: "financeiro",
+  excluir_despesa: "financeiro",
+  excluir_produto: "produtos",
+  preco_em_massa: "produtos",
+  publicar_post: "marketing",
+  conversa_atendimento: "atendimento",
+  cancelar_mensagem_agendada: "atendimento",
+  adicionar_item_pauta: "reunioes",
   buscar_tarefas: "tarefas",
   criar_tarefa: "tarefas",
   atualizar_tarefa: "tarefas",
@@ -3386,7 +4376,7 @@ const MODULO_DA_FERRAMENTA: Partial<Record<string, ModuloKey>> = {
 
 // Consulta financeira não vai no WhatsApp, que a Dani também usa (decisão do
 // Marcos de 2026-10-07): só no Telegram e no chat do CRM. Lançar pode.
-const FORA_DO_WHATSAPP = new Set(["listar_contas_pagar", "vincular_recebimento_negocio"]);
+const FORA_DO_WHATSAPP = new Set(["listar_contas_pagar", "vincular_recebimento_negocio", "consultar_financeiro"]);
 
 function ferramentasPermitidas(usuario: UsuarioAgente | null, canal: CanalAgente): Ferramenta[] {
   if (!usuario) return [];

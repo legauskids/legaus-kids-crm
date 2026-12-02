@@ -16,7 +16,10 @@ export type ArquivoParaEnviar =
   // Arte de um post do Marketing (desenhada pelo servidor) — 2026-10-21.
   | { tipo: "arte-post"; arteId: string; legenda?: string }
   // Relatório de contas a pagar em PDF; filtro = parâmetros da URL da aba (2026-11-24).
-  | { tipo: "contas-pagar-pdf"; filtro: string };
+  | { tipo: "contas-pagar-pdf"; filtro: string }
+  // Contrato e apresentação do orçamento em PDF (2026-12-01).
+  | { tipo: "contrato-pdf"; contratoId: string }
+  | { tipo: "apresentacao-pdf"; orcamentoId: string };
 
 export type ArquivoGerado = { bytes: Buffer; nome: string; mime: string; legenda?: string };
 
@@ -32,6 +35,16 @@ export async function gerarArquivoParaEnviar(arquivo: ArquivoParaEnviar): Promis
     const filtro = filtroContasDaUrl(Object.fromEntries(new URLSearchParams(arquivo.filtro)));
     const { buffer, nomeArquivo } = await gerarPdfContasPagar(filtro);
     return { bytes: buffer, nome: nomeArquivo, mime: "application/pdf", legenda: "Relatório de contas a pagar" };
+  }
+  if (arquivo.tipo === "contrato-pdf") {
+    const { gerarPdfContrato } = await import("@/lib/server/pdf/contrato-pdf");
+    const { buffer, nomeArquivo } = await gerarPdfContrato(arquivo.contratoId);
+    return { bytes: buffer, nome: nomeArquivo, mime: "application/pdf" };
+  }
+  if (arquivo.tipo === "apresentacao-pdf") {
+    const { gerarPdfApresentacao } = await import("@/lib/server/apresentacao");
+    const { buffer, nomeArquivo } = await gerarPdfApresentacao(arquivo.orcamentoId);
+    return { bytes: buffer, nome: nomeArquivo, mime: "application/pdf" };
   }
   if (arquivo.tipo === "arte-post") {
     const arte = await imagemDaArte(arquivo.arteId);
