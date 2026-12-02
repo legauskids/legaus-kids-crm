@@ -20,6 +20,10 @@ export function mensagemErroAnthropic(erro: unknown): string {
   if (mensagem.includes("rate_limit") || mensagem.toLowerCase().includes("rate limit")) {
     return "A API da IA está com limite de uso batido no momento — tenta de novo em alguns segundos.";
   }
+  // PDF corrompido ou com senha: a API recusa o documento antes de rodar.
+  if (mensagem.includes("PDF specified was not valid")) {
+    return "Não consegui abrir esse PDF — parece corrompido ou protegido por senha. Manda de novo (ou sem a senha).";
+  }
   if (mensagem.includes("overloaded_error") || mensagem.includes("Overloaded")) {
     return "A API da IA está sobrecarregada no momento — tenta de novo em instantes.";
   }

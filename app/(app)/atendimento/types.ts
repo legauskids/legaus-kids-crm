@@ -35,6 +35,8 @@ export type AgendadaVM = {
   texto: string;
   agendadaPara: string;
   status: "PENDENTE" | "ENVIADA" | "CANCELADA";
+  /** Arquivo que sai junto (PDF do sistema, áudio, foto, documento). */
+  anexoNome: string | null;
 };
 
 export type ConversaDetalhada = {

@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Plus, X } from "lucide-react";
+import { Paperclip, Plus, X } from "lucide-react";
 import { cancelarAgendadaAction } from "@/app/(app)/atendimento/actions";
 import { AgendarDialog } from "@/app/(app)/atendimento/agendar-dialog";
 import type { AgendadaVM } from "@/app/(app)/atendimento/types";
@@ -29,7 +29,13 @@ export function ScheduledTab({ conversaId, agendadas }: { conversaId: string; ag
         {agendadas.map((a) => (
           <div key={a.id} className="flex items-start justify-between gap-2 rounded-md border p-3 text-sm">
             <div>
-              <p className="whitespace-pre-wrap">{a.texto}</p>
+              {a.texto && <p className="whitespace-pre-wrap">{a.texto}</p>}
+              {a.anexoNome && (
+                <p className="flex items-center gap-1 text-muted-foreground">
+                  <Paperclip className="size-3.5" />
+                  {a.anexoNome}
+                </p>
+              )}
               <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
                 <span>{new Date(a.agendadaPara).toLocaleString("pt-BR")}</span>
                 <Badge variant={a.status === "PENDENTE" ? "outline" : "secondary"}>{STATUS_LABEL[a.status]}</Badge>

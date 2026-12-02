@@ -75,6 +75,7 @@ export default async function AtendimentoPage({
           texto: a.texto,
           agendadaPara: a.agendadaPara.toISOString(),
           status: a.status,
+          anexoNome: a.anexoNome,
         })),
       }
     : null;

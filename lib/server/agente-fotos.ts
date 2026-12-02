@@ -42,3 +42,60 @@ export async function fotosRecentesDaConversa(identificador: string, limite = 3)
 export async function esquecerFotoDaConversa(comandoId: string): Promise<void> {
   await prisma.comandoAgente.update({ where: { id: comandoId }, data: { anexoImagem: null, anexoImagemMime: null } });
 }
+
+// Arquivo de qualquer tipo da conversa (pedido de 2026-12-02: "permita enviar
+// qualquer tipo de arquivo... áudio"): o PDF, o documento ou o próprio áudio
+// gravado ficam no registro da mensagem por 30 min, como a foto, pra
+// encaminhar ou agendar depois ("manda esse áudio pro João amanhã às 9").
+
+/** Maior arquivo guardado (o Telegram não baixa mais de 20 MB pra bot). */
+const MAIOR_ARQUIVO = 16 * 1024 * 1024;
+
+export type TipoArquivo = "audio" | "imagem" | "video" | "pdf" | "documento";
+
+export function tipoDoArquivo(mimetype: string): TipoArquivo {
+  if (mimetype.startsWith("audio/")) return "audio";
+  if (mimetype.startsWith("image/")) return "imagem";
+  if (mimetype.startsWith("video/")) return "video";
+  if (mimetype === "application/pdf") return "pdf";
+  return "documento";
+}
+
+export type ArquivoSolto = { bytes: Buffer; mimetype: string; nome: string };
+
+export async function guardarArquivoDaConversa(comandoId: string, arquivo: ArquivoSolto): Promise<void> {
+  if (arquivo.bytes.length === 0 || arquivo.bytes.length > MAIOR_ARQUIVO) return;
+  await prisma.comandoAgente.update({
+    where: { id: comandoId },
+    data: { anexoArquivo: new Uint8Array(arquivo.bytes), anexoArquivoMime: arquivo.mimetype, anexoArquivoNome: arquivo.nome },
+  });
+  await prisma.comandoAgente.updateMany({
+    where: { anexoArquivo: { not: null }, criadoEm: { lt: new Date(Date.now() - GUARDA_MAXIMA_MS) } },
+    data: { anexoArquivo: null, anexoArquivoMime: null, anexoArquivoNome: null },
+  });
+}
+
+/** Fotos e arquivos desta conversa nos últimos 30 min, do mais recente pro mais antigo. */
+export async function arquivosRecentesDaConversa(identificador: string, limite = 10): Promise<(ArquivoSolto & { recebidoEm: Date; tipo: TipoArquivo })[]> {
+  const linhas = await prisma.comandoAgente.findMany({
+    where: {
+      identificador,
+      criadoEm: { gte: new Date(Date.now() - JANELA_FOTO_MS) },
+      OR: [{ anexoImagem: { not: null } }, { anexoArquivo: { not: null } }],
+    },
+    orderBy: { criadoEm: "desc" },
+    take: limite,
+    select: { criadoEm: true, anexoImagem: true, anexoImagemMime: true, anexoArquivo: true, anexoArquivoMime: true, anexoArquivoNome: true },
+  });
+  return linhas.flatMap((l) => {
+    const arquivos: (ArquivoSolto & { recebidoEm: Date; tipo: TipoArquivo })[] = [];
+    if (l.anexoArquivo) {
+      const mimetype = l.anexoArquivoMime ?? "application/octet-stream";
+      arquivos.push({ bytes: Buffer.from(l.anexoArquivo), mimetype, nome: l.anexoArquivoNome ?? "arquivo", recebidoEm: l.criadoEm, tipo: tipoDoArquivo(mimetype) });
+    }
+    if (l.anexoImagem) {
+      arquivos.push({ bytes: Buffer.from(l.anexoImagem), mimetype: l.anexoImagemMime ?? "image/jpeg", nome: "foto.jpg", recebidoEm: l.criadoEm, tipo: "imagem" });
+    }
+    return arquivos;
+  });
+}

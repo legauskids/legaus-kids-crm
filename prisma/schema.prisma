@@ -169,6 +169,12 @@ model ComandoAgente {
   // "sim" (pedido de 2026-10-13). Apagada depois de usada ou em 24 h.
   anexoImagem         Bytes?
   anexoImagemMime     String?
+  // Arquivo que não é foto (PDF, documento, o próprio áudio gravado): mesma
+  // regra — 30 min pra encaminhar ou agendar depois ("manda esse áudio pro
+  // João amanhã às 9", pedido de 2026-12-02), apagado em 24 h.
+  anexoArquivo        Bytes?
+  anexoArquivoMime    String?
+  anexoArquivoNome    String?
   // Soma de todos os turnos dessa chamada (um comando pode levar até 8
   // turnos de tool-calling — cada turno reenvia o histórico inteiro pra
   // Anthropic, então input cresce a cada turno). Existe pra dar visibilidade
@@ -297,18 +303,27 @@ model NotaInterna {
 }
 
 model MensagemAgendada {
-  id           String                 @id @default(cuid())
-  conversaId   String
-  conversa     Conversa               @relation(fields: [conversaId], references: [id])
-  texto        String
-  agendadaPara DateTime
-  status       StatusMensagemAgendada @default(PENDENTE)
-  criadaPorId  String
-  criadaEm     DateTime               @default(now())
+  id            String                 @id @default(cuid())
+  conversaId    String
+  conversa      Conversa               @relation(fields: [conversaId], references: [id])
+  texto         String
+  agendadaPara  DateTime
+  status        StatusMensagemAgendada @default(PENDENTE)
+  criadaPorId   String
+  criadaEm      DateTime               @default(now())
   // Agendada a partir de uma tarefa (26/10/2026): a tarefa mostra só as dela.
   // Vazio = marcada pelo Atendimento. Apagar a tarefa não cancela a mensagem.
-  tarefaId     String?
-  tarefa       Tarefa?                @relation(fields: [tarefaId], references: [id], onDelete: SetNull)
+  tarefaId      String?
+  tarefa        Tarefa?                @relation(fields: [tarefaId], references: [id], onDelete: SetNull)
+  // Arquivo que sai junto (pedidos de 22/11 e 02/12/2026: "qualquer tipo de
+  // arquivo, orçamento direto do sistema, áudio"). PDF do sistema (orçamento,
+  // apresentação, contrato): só o link da rota que gera o PDF, então vai a
+  // versão da hora do envio. Arquivo solto (áudio, foto, documento): os
+  // bytes. Copiado pra Mensagem quando a agendada sai.
+  anexoUrl      String?
+  anexoNome     String?
+  anexoMimetype String?
+  anexoBytes    Bytes?
 
   @@index([tarefaId])
 }

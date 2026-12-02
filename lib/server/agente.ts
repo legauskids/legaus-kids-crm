@@ -32,7 +32,16 @@ import {
   aplicarPrecoEmMassa,
   type CampoPrecoProduto,
 } from "@/lib/server/produtos";
-import { esquecerFotoDaConversa, fotosRecentesDaConversa, guardarFotoDaConversa } from "@/lib/server/agente-fotos";
+import {
+  arquivosRecentesDaConversa,
+  esquecerFotoDaConversa,
+  fotosRecentesDaConversa,
+  guardarArquivoDaConversa,
+  guardarFotoDaConversa,
+  tipoDoArquivo,
+  type ArquivoSolto,
+  type TipoArquivo,
+} from "@/lib/server/agente-fotos";
 import type { ArquivoParaEnviar } from "@/lib/server/agente-arquivos";
 import {
   listFunisComEtapas,
@@ -234,6 +243,11 @@ type Ferramenta = {
   // anexo (em base64) é guardado junto dos argumentos pendentes e
   // reidratado de volta em ctx na hora de confirmar.
   usaAnexoAtual?: boolean;
+  // Ferramenta sensível que manda um arquivo (enviar ou agendar, de qualquer
+  // tipo — pedido de 2026-12-02): o arquivo escolhido (desta mensagem ou
+  // recente da conversa) vai junto da pendência e volta em
+  // ctx.anexoConfirmado no "sim".
+  mandaArquivo?: (args: ArgsFerramenta) => boolean;
   // A ferramenta já devolve { mensagem } pronta pro usuário (ex: o resumo da
   // despesa terminando em "Responda 1..."): quando só ferramentas assim são
   // chamadas num turno, a mensagem vai direto, sem outra volta no modelo —
@@ -277,6 +291,9 @@ type CtxFerramenta = {
   textoMensagem?: string;
   anexoPdf?: { bytes: Buffer; nomeArquivo: string };
   anexoAudio?: { bytes: Buffer; mimetype: string };
+  // O arquivo que foi junto da ação pendente (ver mandaArquivo), de volta na
+  // confirmação: vale ele, não o que estiver na conversa agora.
+  anexoConfirmado?: ArquivoSolto;
 };
 
 const PROPRIEDADES_DESPESA = {
@@ -1118,6 +1135,83 @@ function entregarNoChat(ctx: CtxFerramenta, arquivo: ArquivoParaEnviar): void {
  * memória um telefone mencionado antes, e a mensagem foi pro número
  * errado sem dar erro nenhum).
  */
+const PROPRIEDADES_ARQUIVO = {
+  arquivo: {
+    type: "string",
+    enum: ["desta_mensagem", "anterior"],
+    description:
+      "desta_mensagem = o que veio junto deste pedido (foto, PDF, documento — ou o próprio áudio, quando ele é o recado); anterior = o mais recente da conversa (últimos 30 min). Vazio = o desta mensagem se veio arquivo, senão o anterior.",
+  },
+  tipoArquivo: { type: "string", enum: ["audio", "imagem", "video", "pdf", "documento"], description: "Pra escolher entre os recentes (\"o áudio\", \"o PDF\")" },
+} as const;
+
+type EscolhaDeArquivo = { arquivo?: "desta_mensagem" | "anterior"; tipoArquivo?: TipoArquivo };
+
+const NOME_DO_TIPO: Record<TipoArquivo, string> = { audio: "o áudio", imagem: "a foto", video: "o vídeo", pdf: "o PDF", documento: "o documento" };
+
+function nomeDoAudio(mimetype: string): string {
+  return `audio.${mimetype.includes("mp4") || mimetype.includes("m4a") ? "m4a" : mimetype.includes("mpeg") ? "mp3" : "ogg"}`;
+}
+
+/**
+ * O arquivo a mandar: o que veio nesta mensagem (foto, PDF, documento — ou o
+ * próprio áudio, quando ele é o recado) ou o mais recente da conversa (30
+ * min: o áudio gravado antes, a foto, o PDF). Na confirmação, o guardado na
+ * pendência. Texto = o que faltou.
+ */
+async function arquivoParaMandar(ctx: CtxFerramenta, a: EscolhaDeArquivo): Promise<ArquivoSolto | string> {
+  if (ctx.anexoConfirmado) return ctx.anexoConfirmado;
+  const doTipo = (mimetype: string) => !a.tipoArquivo || tipoDoArquivo(mimetype) === a.tipoArquivo;
+  if (a.arquivo !== "anterior") {
+    const desta: ArquivoSolto | null = ctx.anexoArquivo
+      ? { bytes: ctx.anexoArquivo.bytes, mimetype: ctx.anexoArquivo.mimetype, nome: ctx.anexoArquivo.nomeArquivo }
+      : ctx.anexoPdf
+        ? { bytes: ctx.anexoPdf.bytes, mimetype: "application/pdf", nome: ctx.anexoPdf.nomeArquivo }
+        : ctx.anexoImagem
+          ? { bytes: ctx.anexoImagem.bytes, mimetype: ctx.anexoImagem.mimetype, nome: "foto.jpg" }
+          : a.arquivo === "desta_mensagem" && ctx.anexoAudio
+            ? { bytes: ctx.anexoAudio.bytes, mimetype: ctx.anexoAudio.mimetype, nome: nomeDoAudio(ctx.anexoAudio.mimetype) }
+            : null;
+    if (desta && doTipo(desta.mimetype)) return desta;
+    if (a.arquivo === "desta_mensagem") return "Essa mensagem não trouxe arquivo — peça pra mandar o arquivo junto, ou use o anterior da conversa.";
+  }
+  const recentes = ctx.identificador ? (await arquivosRecentesDaConversa(ctx.identificador)).filter((r) => doTipo(r.mimetype)) : [];
+  if (recentes.length === 0) return `Não achei ${a.tipoArquivo ? NOME_DO_TIPO[a.tipoArquivo] : "o arquivo"} nesta conversa nos últimos 30 minutos — peça pra mandar de novo.`;
+  return recentes[0];
+}
+
+function rotuloDoArquivo(arquivo: ArquivoSolto): string {
+  const tipo = tipoDoArquivo(arquivo.mimetype);
+  return tipo === "pdf" || tipo === "documento" ? `o arquivo ${arquivo.nome}` : NOME_DO_TIPO[tipo];
+}
+
+type AnexoAgendado = { anexoUrl?: string; anexoNome: string; anexoMimetype: string; anexoBytes?: Buffer; rotulo: string };
+type ArgsAgendamento = EscolhaDeArquivo & { orcamentoNumero?: number; apresentacao?: boolean; contratoNumero?: number; paraMim?: boolean };
+
+/** O que vai junto da mensagem agendada: PDF do sistema (link — sai a versão da hora do envio) ou um arquivo solto (bytes). */
+async function anexoDoAgendamento(a: ArgsAgendamento, ctx: CtxFerramenta): Promise<AnexoAgendado | null | string> {
+  if (a.orcamentoNumero != null) {
+    const o = await resolverOrcamento({ numero: a.orcamentoNumero });
+    if (!o) return `Não achei o orçamento ${a.orcamentoNumero}.`;
+    return {
+      anexoUrl: `${URL_BASE}/api/pdf/orcamento/${o.id}${a.apresentacao ? "/apresentacao" : ""}`,
+      anexoNome: a.apresentacao ? nomeArquivoApresentacao(o.numero) : nomeArquivoOrcamento(o.numero),
+      anexoMimetype: "application/pdf",
+      rotulo: `${a.apresentacao ? "a apresentação" : "o PDF"} do orçamento ${o.numero}`,
+    };
+  }
+  if (a.contratoNumero != null) {
+    const c = await prisma.contrato.findUnique({ where: { numero: a.contratoNumero }, select: { id: true, numero: true, status: true } });
+    if (!c) return `Não achei o contrato nº ${a.contratoNumero}.`;
+    if (c.status === "RASCUNHO" && !a.paraMim) return `O contrato nº ${c.numero} ainda é rascunho (o PDF sai com a marca RASCUNHO) — pergunte se pode finalizar antes de agendar pro cliente.`;
+    return { anexoUrl: `${URL_BASE}/api/pdf/contrato/${c.id}`, anexoNome: `contrato-${c.numero}.pdf`, anexoMimetype: "application/pdf", rotulo: `o PDF do contrato nº ${c.numero}` };
+  }
+  if (!a.arquivo && !a.tipoArquivo) return null;
+  const arquivo = await arquivoParaMandar(ctx, a);
+  if (typeof arquivo === "string") return arquivo;
+  return { anexoNome: arquivo.nome, anexoMimetype: arquivo.mimetype, anexoBytes: arquivo.bytes, rotulo: rotuloDoArquivo(arquivo) };
+}
+
 async function resolverTelefoneCliente(
   args: { telefone?: string; clienteNomeBusca?: string },
   telefoneOrigem?: string,
@@ -2228,31 +2322,36 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "enviar_arquivo_whatsapp",
-    validar: validarTelefoneInformado,
+    async validar(args, ctx) {
+      const erroTelefone = await validarTelefoneInformado(args, ctx);
+      if (erroTelefone) return erroTelefone;
+      const arquivo = await arquivoParaMandar(ctx, args as EscolhaDeArquivo);
+      return typeof arquivo === "string" ? arquivo : null;
+    },
     description:
-      "Reenvia pro WhatsApp de um contato/cliente o arquivo (imagem, PDF, planilha, documento — qualquer tipo) que veio anexado JUNTO com esse comando. Use quando pedirem pra encaminhar/mandar pra alguém a foto/arquivo que acabou de chegar nessa própria mensagem (ex: 'manda essa foto pro João', 'encaminha esse arquivo pra Dani'). Só funciona quando o comando atual tem um anexo de verdade — se não tiver, não chame essa ferramenta: avise que precisa mandar o arquivo junto, na mesma mensagem do pedido. Pra card de produto do catálogo use enviar_cards_produtos_whatsapp, e pra PDF de orçamento use enviar_orcamento_whatsapp — essa ferramenta é só pra reenviar um anexo solto que chegou agora. Pra destinatário: telefone OU clienteNomeBusca; se for pra mandar pro PRÓPRIO remetente ('manda pra mim', 'guarda aqui'), deixe os dois em branco. Ação sensível — sempre pede confirmação antes.",
+      "Manda AGORA pro WhatsApp de um contato/cliente um arquivo de qualquer tipo — foto, PDF, planilha, documento, vídeo ou áudio: o que veio junto deste pedido ou um dos últimos 30 min da conversa (arquivo:\"anterior\", com tipoArquivo pra escolher: \"manda aquele áudio pro João\"). Quando o áudio desta mensagem é o próprio recado pra alguém, arquivo:\"desta_mensagem\". Pra card de produto use enviar_cards_produtos_whatsapp, pra orçamento enviar_orcamento_whatsapp e pra contrato enviar_contrato_whatsapp. Pra mandar depois, agendar_mensagem_whatsapp. Destinatário: telefone OU clienteNomeBusca; pro PRÓPRIO remetente ('manda pra mim'), deixe os dois em branco. Ação sensível — sempre pede confirmação antes.",
     input_schema: {
       type: "object",
       properties: {
         telefone: { type: "string", description: "Com DDI, só números" },
         clienteNomeBusca: { type: "string", description: "Nome do cliente, alternativa a telefone" },
         legenda: { type: "string", description: "Texto opcional pra acompanhar o arquivo" },
+        ...PROPRIEDADES_ARQUIVO,
       },
     },
     sensivel: true,
-    usaAnexoAtual: true,
+    mandaArquivo: () => true,
     async descreverAcao(args, ctx) {
-      const a = args as { telefone?: string; clienteNomeBusca?: string };
-      if (!ctx.anexoImagem && !ctx.anexoArquivo) return "nenhum arquivo anexado nesse comando pra mandar";
-      const nomeAnexo = ctx.anexoArquivo?.nomeArquivo ?? "a imagem anexada";
+      const a = args as { telefone?: string; clienteNomeBusca?: string } & EscolhaDeArquivo;
+      const arquivo = await arquivoParaMandar(ctx, a);
+      if (typeof arquivo === "string") return arquivo;
       const destino = await resolverTelefoneCliente(a, ctx.telefoneOrigem);
-      return `reenviar ${nomeAnexo} pro WhatsApp de ${destino.nomeExibicao}${destino.telefone ? ` — ${telefoneLegivel(destino.telefone)}` : " (sem telefone!)"}`;
+      return `mandar ${rotuloDoArquivo(arquivo)} pro WhatsApp de ${destino.nomeExibicao}${destino.telefone ? ` — ${telefoneLegivel(destino.telefone)}` : " (sem telefone!)"}`;
     },
     async executar(args, ctx) {
-      const a = args as { telefone?: string; clienteNomeBusca?: string; legenda?: string };
-      const bytes = ctx.anexoImagem?.bytes ?? ctx.anexoArquivo?.bytes;
-      const mimetype = ctx.anexoImagem?.mimetype ?? ctx.anexoArquivo?.mimetype;
-      if (!bytes || !mimetype) throw new Error("Não tem nenhum arquivo anexado nesse comando pra mandar.");
+      const a = args as { telefone?: string; clienteNomeBusca?: string; legenda?: string } & EscolhaDeArquivo;
+      const arquivo = await arquivoParaMandar(ctx, a);
+      if (typeof arquivo === "string") throw new Error(arquivo);
       const destino = await resolverTelefoneCliente(a, ctx.telefoneOrigem);
       if (!destino.telefone) throw new Error("Não tenho um telefone válido pra esse destinatário.");
 
@@ -2262,43 +2361,72 @@ const FERRAMENTAS: Ferramenta[] = [
         texto: a.legenda ?? "",
         direcao: "SAIDA",
         origem: "SISTEMA",
-        anexoBytes: bytes,
-        anexoMimetype: mimetype,
-        anexoNome: ctx.anexoArquivo?.nomeArquivo ?? "imagem.jpg",
+        anexoBytes: arquivo.bytes,
+        anexoMimetype: arquivo.mimetype,
+        anexoNome: arquivo.nome,
       });
-      return { enviado: true, destino: destino.nomeExibicao, telefone: destino.telefone };
+      return { enviado: true, arquivo: arquivo.nome, destino: destino.nomeExibicao, telefone: telefoneLegivel(destino.telefone) };
     },
   },
   {
     name: "agendar_mensagem_whatsapp",
-    validar: validarDestinoDaMensagem,
+    async validar(args, ctx) {
+      const erroDestino = await validarDestinoDaMensagem(args, ctx);
+      if (erroDestino) return erroDestino;
+      const a = args as ArgsAgendamento & { texto?: string };
+      const anexo = await anexoDoAgendamento(a, ctx);
+      if (typeof anexo === "string") return anexo;
+      return !anexo && !a.texto?.trim() ? "Diga o texto da mensagem (ou o arquivo que vai)." : null;
+    },
     description:
-      "Agenda uma mensagem de texto pro WhatsApp de um contato/cliente pra ser enviada automaticamente numa data/hora futura — usa a mesma fila de 'Mensagem agendada' que já existe na aba Atendimento do CRM (aparece lá, pode ser cancelada por lá também). Use quando o pedido for pra mandar depois ('mais tarde', 'amanhã de manhã', 'sexta às 14h'). Se for pra mandar AGORA, use enviar_mensagem_whatsapp em vez dessa. Lembrete pro WhatsApp de QUEM ESTÁ PEDINDO ('manda pro meu WhatsApp às 15h', 'me lembra no WhatsApp amanhã') → paraMim:true, sem telefone — o número dele já está gravado: nunca pergunte o número nem procure a pessoa nos contatos. Ação sensível — sempre pede confirmação antes.",
+      "Agenda uma mensagem pro WhatsApp de um contato/cliente pra sair sozinha numa data/hora futura — texto e, se pedirem, um arquivo junto: o PDF do orçamento (orcamentoNumero; apresentacao:true pra apresentação) ou do contrato (contratoNumero), que sai na versão da hora do envio, ou qualquer arquivo — foto, PDF, documento, vídeo, áudio — desta mensagem ou dos últimos 30 min da conversa (arquivo e tipoArquivo: \"manda aquele áudio pro João amanhã às 9\"). Usa a fila de 'Mensagem agendada' da aba Atendimento (aparece lá e pode ser cancelada por lá). Pra mandar AGORA, use enviar_mensagem_whatsapp, enviar_arquivo_whatsapp ou enviar_orcamento_whatsapp. Lembrete pro WhatsApp de QUEM ESTÁ PEDINDO ('manda pro meu WhatsApp às 15h') → paraMim:true, sem telefone — o número dele já está gravado: nunca pergunte o número nem procure a pessoa nos contatos. Ação sensível — sempre pede confirmação antes.",
     input_schema: {
       type: "object",
       properties: {
         telefone: { type: "string", description: "Com DDI, só números — o telefone do CLIENTE/lead, não o de quem está dando o comando" },
         paraMim: { type: "boolean", description: "true quando é pro WhatsApp de quem está pedindo (aí sem telefone)" },
-        texto: { type: "string" },
+        texto: { type: "string", description: "Texto da mensagem (pode ficar vazio quando vai só o arquivo)" },
         dataHora: { type: "string", description: "Data e hora exata (horário de Brasília) no formato AAAA-MM-DDTHH:mm, ex: 2026-09-01T09:30" },
+        orcamentoNumero: { type: "integer", description: "PDF do orçamento junto" },
+        apresentacao: { type: "boolean", description: "Com orcamentoNumero: a apresentação em vez do orçamento" },
+        contratoNumero: { type: "integer", description: "PDF do contrato junto" },
+        ...PROPRIEDADES_ARQUIVO,
       },
-      required: ["texto", "dataHora"],
+      required: ["dataHora"],
     },
     sensivel: true,
+    mandaArquivo: (args) => Boolean(args.arquivo || args.tipoArquivo) && args.orcamentoNumero == null && args.contratoNumero == null,
     async descreverAcao(args, ctx) {
-      const { texto, dataHora } = args as { texto: string; dataHora: string };
+      const a = args as ArgsAgendamento & { texto?: string; dataHora: string };
       const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
-      const quando = parseDataHoraBrasilia(dataHora).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
-      return `agendar pro ${destino.rotulo}, pra ${quando}: "${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`;
+      const quando = parseDataHoraBrasilia(a.dataHora).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+      const anexo = await anexoDoAgendamento(a, ctx);
+      const texto = a.texto?.trim() ?? "";
+      const oQue = [texto && `"${texto.length > 80 ? `${texto.slice(0, 80)}…` : texto}"`, anexo && typeof anexo !== "string" && `${texto ? "com " : ""}${anexo.rotulo}`].filter(Boolean).join(" ");
+      return `agendar pro ${destino.rotulo}, pra ${quando}: ${oQue}`;
     },
     async executar(args, ctx) {
-      const { texto, dataHora } = args as { texto: string; dataHora: string };
+      const a = args as ArgsAgendamento & { texto?: string; dataHora: string };
       const destino = await destinoDaMensagem(args as { telefone?: string; paraMim?: boolean }, ctx);
-      const agendadaPara = parseDataHoraBrasilia(dataHora);
+      const agendadaPara = parseDataHoraBrasilia(a.dataHora);
       if (agendadaPara.getTime() <= Date.now()) throw new Error("A data/hora precisa ser no futuro.");
+      const anexo = await anexoDoAgendamento(a, ctx);
+      if (typeof anexo === "string") throw new Error(anexo);
       const conversa = await encontrarOuCriarConversaPorTelefone({ telefone: destino.telefone });
-      const agendada = await criarMensagemAgendada({ conversaId: conversa.id, texto, agendadaPara, criadaPorId: ctx.usuarioId });
-      return { agendado: true, id: agendada.id, para: agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }), telefone: telefoneLegivel(destino.telefone) };
+      const agendada = await criarMensagemAgendada({
+        conversaId: conversa.id,
+        texto: a.texto?.trim() ?? "",
+        agendadaPara,
+        criadaPorId: ctx.usuarioId,
+        ...(anexo ? { anexoUrl: anexo.anexoUrl, anexoNome: anexo.anexoNome, anexoMimetype: anexo.anexoMimetype, anexoBytes: anexo.anexoBytes } : {}),
+      });
+      return {
+        agendado: true,
+        id: agendada.id,
+        para: agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }),
+        telefone: telefoneLegivel(destino.telefone),
+        ...(anexo ? { junto: anexo.rotulo } : {}),
+      };
     },
   },
   {
@@ -3258,13 +3386,14 @@ const FERRAMENTAS: Ferramenta[] = [
         where: { status: "PENDENTE" },
         orderBy: { agendadaPara: "asc" },
         take: 60,
-        select: { id: true, texto: true, agendadaPara: true, conversa: { select: { contato: { select: { nome: true, telefone: true } } } } },
+        select: { id: true, texto: true, anexoNome: true, agendadaPara: true, conversa: { select: { contato: { select: { nome: true, telefone: true } } } } },
       });
       const comoTexto = (m: (typeof pendentes)[number]) => ({
         mensagemId: m.id,
         para: m.conversa.contato?.nome ?? m.conversa.contato?.telefone ?? "?",
         quando: m.agendadaPara.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
         texto: m.texto.slice(0, 80),
+        ...(m.anexoNome ? { arquivo: m.anexoNome } : {}),
       });
       const busca = semAcento(a.busca ?? "");
       if (!busca) return pendentes.length ? pendentes.map(comoTexto) : "Nenhuma mensagem agendada pendente.";
@@ -4972,7 +5101,9 @@ Regras:
 - "Meu WhatsApp" ("manda pro meu WhatsApp", "me lembra no WhatsApp às 15h", "cria a tarefa e manda mensagem pro meu WhatsApp") = o WhatsApp de quem está falando com você, que já está gravado: enviar_mensagem_whatsapp (agora) ou agendar_mensagem_whatsapp (com hora) com paraMim:true e sem telefone. Nunca pergunte o número nem procure a pessoa nos contatos. Isso é só pra mensagem de texto: orçamento e card "pra mim" no Telegram continuam vindo aqui no chat.
 - Recebimentos: o push do banco avisa aqui os Pix recebidos ("💰 … Pix recebido … De qual negócio é?") sem passar por você. Quando disserem de qual negócio é um dinheiro que entrou ("esse valor é a entrada do negócio X", "o Pix de 2.542 é do X", ou só o nome do negócio depois de "De qual negócio é o Pix…?"), use vincular_recebimento_negocio. Não pergunte qual valor: sem valor ela pega o último recebimento sem negócio.
 - Telefone: mostre sempre EXATAMENTE como a ferramenta devolveu (já vem no padrão brasileiro com o 9 do celular, ex.: (54) 99696-0296) — nunca reformate, encurte nem tire dígitos.
-- Quando vier um arquivo anexado que não é PDF nem imagem (planilha, documento, .zip etc.), você recebe o nome e o tipo dele sempre — e o conteúdo de verdade quando for um tipo de texto simples (csv, json, txt, html, xml). Pra reenviar/encaminhar QUALQUER arquivo anexado (imagem, PDF, planilha, o que for) pro WhatsApp de alguém, use enviar_arquivo_whatsapp — ela manda de verdade o arquivo que chegou nesse mesmo comando. Você TEM essa ferramenta: nunca diga que só consegue mandar texto ou card de produto quando o pedido for reenviar um anexo que acabou de chegar.
+- Quando vier um arquivo anexado que não é PDF nem imagem (planilha, documento, .zip etc.), você recebe o nome e o tipo dele sempre — e o conteúdo de verdade quando for um tipo de texto simples (csv, json, txt, html, xml).
+- Mandar ou agendar arquivo de QUALQUER tipo (foto, PDF, planilha, documento, vídeo, áudio): enviar_arquivo_whatsapp manda agora; agendar_mensagem_whatsapp agenda (texto e/ou arquivo). O arquivo é o desta mensagem ou um dos últimos 30 min da conversa — arquivo:"anterior" e tipoArquivo pra escolher ("manda aquele áudio pro João amanhã às 9" = agendar com arquivo anterior e tipoArquivo audio). PDF do sistema agendado: orcamentoNumero (apresentacao:true pra apresentação) ou contratoNumero — sai a versão da hora do envio. Nunca diga que só dá pra mandar ou agendar texto.
+- Os áudios do Marcos chegam transcritos (marcados com [Mensagem de áudio]) e são comandos. Mas quando o áudio é um recado pra outra pessoa ("Oi Renata, amanhã chego às 9…") ou ele avisou antes que o próximo áudio é pra encaminhar, não execute o que o recado diz: chame enviar_arquivo_whatsapp (ou agendar_mensagem_whatsapp, se disse quando) com arquivo:"desta_mensagem" pra quem ele disse — o que vai é o PRÓPRIO áudio, nunca a transcrição como texto da mensagem. Sem destinatário claro, pergunte pra quem é.
 - Despesas da empresa: quando a mensagem contar um gasto já feito ("paguei", "gastei", "abasteci", "comprei", "almoço da equipe...") ou vier um comprovante de pagamento, cupom, nota ou recibo (foto ou PDF) sem outro pedido, use registrar_despesa — uma chamada por gasto, sem perguntar nada antes e sem buscar o negócio, mesmo que pareça repetir um gasto de antes. Sempre preencha categoria e centro: se a pessoa não disse, deduza da lista (madeira/parafuso/tinta → Matéria-prima e insumos; combustível/pedágio → Veículos e combustível; almoço/lanche → Alimentação; hotel → Hospedagem e viagens). Se houver despesa esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela ("não, foi 260", "o centro é produção", "era ontem"), use corrigir_despesa. Quem registra e responde é a ferramenta: nunca escreva você mesmo um resumo de despesa nem diga que registrou, corrigiu ou cancelou uma despesa sem ter chamado a ferramenta.
 - Contas a pagar: boleto, fatura (inclusive do cartão de crédito), carnê ou conta que AINDA VAI SER PAGA, com vencimento — foto/PDF de boleto ou fatura sem comprovante de pagamento, ou "tenho que pagar", "vence dia 10", "lança a conta de luz", "comprei parcelado em 3x", "o aluguel é todo dia 5" — é registrar_conta_pagar, não despesa. Comprovante de pagamento ou "paguei" continua sendo registrar_despesa (se o valor bater com uma conta aberta, a ferramenta já pergunta se é o pagamento dela). Se houver conta esperando confirmação (aparece no fim destas instruções) e a mensagem corrigir algo dela, use corrigir_conta_pagar. Perguntas sobre contas a pagar ("o que vence essa semana?", "tem boleto atrasado?") → listar_contas_pagar; no WhatsApp ela não existe (consulta financeira é só no Telegram e no CRM, decisão do Marcos): diga isso e que dá pra ver em Financeiro → Contas a pagar. Igual à despesa: nunca escreva você mesmo o resumo de uma conta nem diga que lançou sem ter chamado a ferramenta.
 - Cotações de fornecedores: orçamento, cotação, proposta comercial ou tabela de preços que um FORNECEDOR mandou pra Legaus comprar (foto, print ou PDF, com ou sem texto), ou ditada ("cotei com a X o piso 15mm a 89 o m²", "guarda essa cotação") → registrar_cotacao_fornecedor, salvando todos os itens e preços como vieram — cada documento é uma cotação (dois PDFs = duas cotações). Não é despesa (nada foi pago), não é conta a pagar (não tem boleto nem vencimento de pagamento) e não é orçamento da Legaus Kids pra cliente (esse tem o logo/dados da Legaus como emitente). Correção, ou arquivo pra anexar numa cotação já salva, → corrigir_cotacao_fornecedor; apagar_cotacao_fornecedor só quando pedirem pra apagar (nunca pra separar ou refazer). "Busque nas cotações…", "quem cotou…", "menor preço de…", "quanto o fornecedor X cobrou…" → buscar_cotacoes_fornecedores. A calculadora de custo/margem (buscar_cotacoes) é outra coisa. Nunca escreva você mesmo o resumo de uma cotação salva sem ter chamado a ferramenta.
@@ -5149,8 +5280,9 @@ function ferramentasPermitidas(usuario: UsuarioAgente | null, canal: CanalAgente
 
 /** Entrada da ferramenta pro registro: sem anexo, curta. */
 function resumoEntrada(entrada: ArgsFerramenta): string {
-  const { __anexoPendente, ...resto } = entrada as ArgsFerramenta & { __anexoPendente?: unknown };
+  const { __anexoPendente, __arquivoPendente, ...resto } = entrada as ArgsFerramenta & { __anexoPendente?: unknown; __arquivoPendente?: unknown };
   void __anexoPendente;
+  void __arquivoPendente;
   const texto = JSON.stringify(resto);
   return texto.length > 400 ? `${texto.slice(0, 400)}…` : texto;
 }
@@ -5230,7 +5362,12 @@ async function rodarAgenteClaude(
             },
             { type: "text" as const, text: textoComando },
           ]
-        : textoComando;
+        : // Sem a marca o modelo não sabe que veio áudio (o texto é a transcrição)
+          // e, num recado, agenda a transcrição como texto em vez do áudio.
+          extras.anexoAudio
+          ? `[Mensagem de áudio — transcrição abaixo]
+${textoComando}`
+          : textoComando;
   const messages: Anthropic.MessageParam[] = [...historico, { role: "user", content: conteudoUsuario }];
   let ferramentaPendente: { nome: string; args: unknown; descricao: string } | null = null;
   const ferramentasChamadas: string[] = [];
@@ -5383,7 +5520,7 @@ async function rodarAgenteClaude(
         // anexo em base64 junto dos argumentos pendentes (vira parte do
         // JSON salvo no banco) pra reidratar de volta em ctx na hora de
         // confirmar — ver processarComandoAgente.
-        const entradaFinal = ferramenta.usaAnexoAtual
+        const entradaFinal: ArgsFerramenta = ferramenta.usaAnexoAtual
           ? {
               ...entrada,
               __anexoPendente: anexoImagem
@@ -5392,10 +5529,15 @@ async function rodarAgenteClaude(
                   ? { tipo: "arquivo" as const, base64: anexoArquivo.base64, mimetype: anexoArquivo.mimetype, nomeArquivo: anexoArquivo.nomeArquivo }
                   : undefined,
             }
-          : entrada;
+          : { ...entrada };
+        // Enviar/agendar arquivo: o escolhido agora (desta mensagem ou recente) é o que sai no "sim".
+        const arquivoJunto = ferramenta.mandaArquivo?.(entrada) ? await arquivoParaMandar(ctx, entrada as EscolhaDeArquivo) : null;
+        if (arquivoJunto && typeof arquivoJunto !== "string") {
+          entradaFinal.__arquivoPendente = { base64: arquivoJunto.bytes.toString("base64"), mimetype: arquivoJunto.mimetype, nome: arquivoJunto.nome };
+        }
         ferramentaPendente = { nome: uso.name, args: entradaFinal, descricao };
         // A imagem foi junto pra ação pendente: não vai também pra memória da conversa.
-        if (ferramenta.usaAnexoAtual && anexoImagem) ctx.imagemConsumida = true;
+        if ((ferramenta.usaAnexoAtual || arquivoJunto) && anexoImagem) ctx.imagemConsumida = true;
         acoes.push({ ferramenta: uso.name, entrada: resumoEntrada(entrada), ok: true, pendente: true });
         resultadosFerramenta.push({
           type: "tool_result",
@@ -5561,8 +5703,9 @@ async function executarPendente(
       // de criar a pendência (ver rodarAgenteClaude/usaAnexoAtual) — sem
       // isso, ferramentas como enviar_arquivo_whatsapp não têm mais os bytes
       // na hora de confirmar, um turno depois.
-      const { __anexoPendente, ...argsSemAnexo } = (pendente.argumentosPendentes ?? {}) as ArgsFerramenta & {
+      const { __anexoPendente, __arquivoPendente, ...argsSemAnexo } = (pendente.argumentosPendentes ?? {}) as ArgsFerramenta & {
         __anexoPendente?: { tipo: "imagem" | "arquivo"; base64: string; mimetype: string; nomeArquivo?: string };
+        __arquivoPendente?: { base64: string; mimetype: string; nome: string };
       };
       const anexoImagemReidratado =
         __anexoPendente?.tipo === "imagem" ? { bytes: Buffer.from(__anexoPendente.base64, "base64"), mimetype: __anexoPendente.mimetype } : undefined;
@@ -5575,6 +5718,9 @@ async function executarPendente(
         telefoneOrigem: telefoneDeIdentificador(input.identificador),
         anexoImagem: anexoImagemReidratado,
         anexoArquivo: anexoArquivoReidratado,
+        anexoConfirmado: __arquivoPendente
+          ? { bytes: Buffer.from(__arquivoPendente.base64, "base64"), mimetype: __arquivoPendente.mimetype, nome: __arquivoPendente.nome }
+          : undefined,
         identificador: input.identificador,
         arquivos,
       });
@@ -5720,7 +5866,9 @@ export async function processarComandoAgente(input: EntradaComando): Promise<Res
         ? `${input.texto}\n[Imagem anexada]`
         : input.anexoArquivo
           ? `${input.texto}\n[Arquivo anexado: ${input.anexoArquivo.nomeArquivo}]`
-          : input.texto,
+          : input.anexoAudio
+            ? `${input.texto}\n[Mensagem de áudio]`
+            : input.texto,
     resposta: resultado.texto,
     status: resultado.ferramentaPendente ? "AGUARDANDO_CONFIRMACAO" : "CONCLUIDO",
     ferramentaPendente: resultado.ferramentaPendente?.nome,
@@ -5735,6 +5883,20 @@ export async function processarComandoAgente(input: EntradaComando): Promise<Res
   if (input.anexoImagem && !estado.imagemConsumida) {
     await guardarFotoDaConversa(comandoId, Buffer.from(input.anexoImagem.base64, "base64")).catch((erro) =>
       console.error(`[agente] não consegui guardar a foto da conversa: ${erro instanceof Error ? erro.message : erro}`),
+    );
+  }
+
+  // PDF, documento ou o próprio áudio: ficam 30 min pra encaminhar ou agendar depois.
+  const arquivoDaMensagem: ArquivoSolto | null = input.anexoPdf
+    ? { bytes: Buffer.from(input.anexoPdf.base64, "base64"), mimetype: "application/pdf", nome: input.anexoPdf.nomeArquivo }
+    : input.anexoArquivo
+      ? { bytes: Buffer.from(input.anexoArquivo.base64, "base64"), mimetype: input.anexoArquivo.mimetype, nome: input.anexoArquivo.nomeArquivo }
+      : input.anexoAudio
+        ? { bytes: Buffer.from(input.anexoAudio.base64, "base64"), mimetype: input.anexoAudio.mimetype, nome: nomeDoAudio(input.anexoAudio.mimetype) }
+        : null;
+  if (arquivoDaMensagem) {
+    await guardarArquivoDaConversa(comandoId, arquivoDaMensagem).catch((erro) =>
+      console.error(`[agente] não consegui guardar o arquivo da conversa: ${erro instanceof Error ? erro.message : erro}`),
     );
   }
 

@@ -116,7 +116,7 @@ export function getConversaDetalhada(conversaId: string) {
       atendente: true,
       mensagens: { orderBy: { enviadaEm: "asc" }, include: { autor: true } },
       notas: { orderBy: { criadaEm: "desc" }, include: { autor: true } },
-      mensagensAgendadas: { orderBy: { agendadaPara: "asc" } },
+      mensagensAgendadas: { orderBy: { agendadaPara: "asc" }, omit: { anexoBytes: true } },
     },
   });
 }
@@ -272,8 +272,14 @@ export function criarMensagemAgendada(input: {
   criadaPorId: string;
   /** Agendada a partir de uma tarefa (a tarefa mostra só as dela). */
   tarefaId?: string | null;
+  /** Arquivo junto: o link de um PDF do sistema ou os bytes de um arquivo solto (ver MensagemAgendada). */
+  anexoUrl?: string;
+  anexoNome?: string;
+  anexoMimetype?: string;
+  anexoBytes?: Buffer;
 }) {
-  return prisma.mensagemAgendada.create({ data: input });
+  const { anexoBytes, ...resto } = input;
+  return prisma.mensagemAgendada.create({ data: { ...resto, anexoBytes: anexoBytes ? new Uint8Array(anexoBytes) : undefined } });
 }
 
 export function cancelarMensagemAgendada(id: string) {
@@ -311,6 +317,7 @@ export async function listMensagensAgendadasPorTelefone(telefone: string) {
   return prisma.mensagemAgendada.findMany({
     where: { conversaId, status: "PENDENTE" },
     orderBy: { agendadaPara: "asc" },
+    omit: { anexoBytes: true },
   });
 }
 
@@ -326,17 +333,25 @@ export async function processarMensagensAgendadasVencidas(): Promise<void> {
     where: { status: "PENDENTE", agendadaPara: { lte: new Date() } },
   });
   for (const agendada of vencidas) {
-    await prisma.$transaction([
-      prisma.mensagem.create({
+    await prisma.$transaction(async (tx) => {
+      const mensagem = await tx.mensagem.create({
         data: {
           conversaId: agendada.conversaId,
           texto: agendada.texto,
           direcao: "SAIDA",
           origem: "SISTEMA",
+          anexoUrl: agendada.anexoUrl,
+          anexoNome: agendada.anexoNome,
+          anexoMimetype: agendada.anexoMimetype,
+          anexoBytes: agendada.anexoBytes,
         },
-      }),
-      prisma.mensagemAgendada.update({ where: { id: agendada.id }, data: { status: "ENVIADA" } }),
-    ]);
+      });
+      // Arquivo solto: o relay baixa pela rota de anexo da mensagem (igual a registrarMensagem).
+      if (agendada.anexoBytes && !agendada.anexoUrl) {
+        await tx.mensagem.update({ where: { id: mensagem.id }, data: { anexoUrl: `${URL_BASE}/api/integracoes/whatsapp/anexo/${mensagem.id}` } });
+      }
+      await tx.mensagemAgendada.update({ where: { id: agendada.id }, data: { status: "ENVIADA" } });
+    });
   }
 }
 

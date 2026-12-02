@@ -178,15 +178,29 @@ async function processarFilaAgora(sock) {
       let enviada;
       if (item.anexoUrl) {
         const arquivo = await baixarArquivo(item.anexoUrl);
-        const ehImagem = (item.anexoMimetype || "").startsWith("image/");
-        enviada = ehImagem
-          ? await sock.sendMessage(jid, { image: arquivo, caption: item.texto })
-          : await sock.sendMessage(jid, {
-              document: arquivo,
-              mimetype: item.anexoMimetype || "application/pdf",
-              fileName: item.anexoNome || "arquivo.pdf",
-              caption: item.texto,
-            });
+        const tipo = item.anexoMimetype || "application/pdf";
+        if (tipo.startsWith("image/")) {
+          enviada = await sock.sendMessage(jid, { image: arquivo, caption: item.texto });
+        } else if (tipo.startsWith("video/")) {
+          enviada = await sock.sendMessage(jid, { video: arquivo, mimetype: tipo, caption: item.texto });
+        } else if (tipo.startsWith("audio/")) {
+          // Áudio não leva legenda: o texto, se tiver, vai antes numa
+          // mensagem própria. Nota de voz (ogg/opus — a do Telegram e a do
+          // WhatsApp) sai como áudio gravado; mp3/m4a, como arquivo de áudio.
+          if (item.texto?.trim()) {
+            const texto = await sock.sendMessage(jid, { text: item.texto });
+            if (texto?.key?.id) marcarComoEnviadoPeloRelay(texto.key.id);
+          }
+          const ehVoz = tipo.includes("ogg") || tipo.includes("opus");
+          enviada = await sock.sendMessage(jid, { audio: arquivo, mimetype: ehVoz ? "audio/ogg; codecs=opus" : tipo, ptt: ehVoz });
+        } else {
+          enviada = await sock.sendMessage(jid, {
+            document: arquivo,
+            mimetype: tipo,
+            fileName: item.anexoNome || "arquivo.pdf",
+            caption: item.texto,
+          });
+        }
       } else {
         enviada = await sock.sendMessage(jid, { text: item.texto });
       }
