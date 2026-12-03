@@ -190,8 +190,9 @@ export async function getDashboardData() {
   };
 }
 
-export async function atualizarMetaDoMes(valorCentavos: number): Promise<void> {
-  const { mes, ano } = mesAnoBrasilia();
+/** Sem mês = o atual (a tela); o agente define também a de outro mês. */
+export async function atualizarMetaDoMes(valorCentavos: number, quando: { mes: number; ano: number } = mesAnoBrasilia()): Promise<void> {
+  const { mes, ano } = quando;
   await prisma.meta.upsert({
     where: { mes_ano: { mes, ano } },
     update: { valorAlvoCentavos: valorCentavos },
