@@ -500,6 +500,39 @@ function extracaoCotacaoDosArgs(args: ArgsFerramenta): CorrecaoCotacao & Extraca
  * final, que menciona o número, não o ID interno, então o número precisa
  * funcionar sozinho quando o agente lembra de um orçamento citado antes.
  */
+type ItemDoOrcamento = { nome: string; quantidade: number; valorUnitarioCentavos: number; produtoId: string | null };
+
+/** Os itens como o agente lê, numerados na ordem do orçamento — a numeração de alterarItens/removerItens. */
+function itensNumerados(itens: ItemDoOrcamento[]) {
+  return itens.map((i, n) => ({
+    n: n + 1,
+    nome: i.nome,
+    quantidade: i.quantidade,
+    valorUnitario: centavosParaReais(i.valorUnitarioCentavos),
+    subtotal: centavosParaReais(i.quantidade * i.valorUnitarioCentavos),
+    ...(i.produtoId ? {} : { avulso: true }),
+  }));
+}
+
+/** O orçamento inteiro pro agente (pedido de 2026-12-03: "o agente não consegue abrir os orçamentos"). */
+async function orcamentoDetalhado(orcamentoId: string) {
+  const o = await buscarOrcamentoPorId(orcamentoId);
+  if (!o) return null;
+  const negocio = o.negocioId ? await prisma.negocio.findUnique({ where: { id: o.negocioId }, select: { titulo: true } }) : null;
+  return {
+    id: o.id,
+    numero: o.numero,
+    cliente: o.contato?.nome ?? "sem cliente",
+    status: o.status,
+    negocio: negocio?.titulo ?? null,
+    itens: itensNumerados(o.itens),
+    ...(o.descontoCentavos ? { desconto: centavosParaReais(o.descontoCentavos) } : {}),
+    total: centavosParaReais(calcularTotalCentavos(o.itens, o.descontoCentavos)),
+    validadeDias: o.validadeDias,
+    ...(o.observacoes ? { observacoes: o.observacoes.slice(0, 600) } : {}),
+  };
+}
+
 async function resolverOrcamento(args: { orcamentoId?: string; numero?: number }) {
   if (args.orcamentoId) {
     const orcamento = await buscarOrcamentoPorId(args.orcamentoId);
@@ -2234,7 +2267,8 @@ const FERRAMENTAS: Ferramenta[] = [
   },
   {
     name: "buscar_orcamentos",
-    description: "Lista orçamentos recentes, opcionalmente filtrando por número ou nome do cliente.",
+    description:
+      "Lista orçamentos recentes, opcionalmente filtrando por número ou nome do cliente. Com numero (ou quando sobram até 2), traz o orçamento inteiro: os itens numerados (nome, quantidade, valor unitário, subtotal; avulso = fora do catálogo), desconto, total, negócio e observações. Use antes de mexer nos itens — nunca adivinhe o nome de um item nem abra o link do PDF (pede login).",
     input_schema: {
       type: "object",
       properties: {
@@ -2244,6 +2278,10 @@ const FERRAMENTAS: Ferramenta[] = [
     },
     async executar(args) {
       const { numero, clienteNome } = args as { numero?: number; clienteNome?: string };
+      if (numero) {
+        const achado = await prisma.orcamento.findUnique({ where: { numero }, select: { id: true } });
+        return (achado && (await orcamentoDetalhado(achado.id))) ?? { erro: `Não achei o orçamento nº ${numero}.` };
+      }
       const todos = await listarOrcamentos();
       let filtrados = todos;
       if (numero) filtrados = filtrados.filter((o) => o.numero === numero);
@@ -2251,11 +2289,13 @@ const FERRAMENTAS: Ferramenta[] = [
         const termo = clienteNome.toLowerCase();
         filtrados = filtrados.filter((o) => o.contato?.nome.toLowerCase().includes(termo));
       }
+      if (filtrados.length > 0 && filtrados.length <= 2) return Promise.all(filtrados.map((o) => orcamentoDetalhado(o.id)));
       return filtrados.slice(0, 8).map((o) => ({
         id: o.id,
         numero: o.numero,
         cliente: o.contato?.nome ?? "sem cliente",
         status: o.status,
+        quantidadeDeItens: o.itens.length,
         total: centavosParaReais(calcularTotalCentavos(o.itens, o.descontoCentavos)),
       }));
     },
@@ -2326,7 +2366,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "atualizar_orcamento",
     description:
-      "Edita um orçamento já existente: adiciona itens, remove itens pelo nome, muda o desconto ou as observações, TROCA O CLIENTE (novoClienteBusca/novoClienteId) ou o NEGÓCIO (novoNegocioBusca/novoNegocioId; \"nenhum\" tira). Informe orcamentoId ou numero — um orçamento por chamada (pra dois, duas chamadas). Só passe os campos que quer mudar — os itens existentes que não forem removidos continuam no orçamento.",
+      "Edita um orçamento já existente: muda preço, quantidade ou nome de um item que já está lá (alterarItens, pelo número n de buscar_orcamentos — mantém produto, foto e posição; nunca remova e adicione de novo só pra mudar o preço), remove itens pelo número (removerItens) ou pelo nome, adiciona itens, muda o desconto ou as observações, TROCA O CLIENTE (novoClienteBusca/novoClienteId) ou o NEGÓCIO (novoNegocioBusca/novoNegocioId; \"nenhum\" tira). Informe orcamentoId ou numero — um orçamento por chamada (pra dois, duas chamadas). Só passe os campos que quer mudar — os itens existentes que não forem removidos continuam no orçamento.",
     input_schema: {
       type: "object",
       properties: {
@@ -2344,6 +2384,21 @@ const FERRAMENTAS: Ferramenta[] = [
             },
           },
         },
+        alterarItens: {
+          type: "array",
+          description: "Itens que já estão no orçamento, pelo número (n de buscar_orcamentos)",
+          items: {
+            type: "object",
+            properties: {
+              item: { type: "integer" },
+              quantidade: { type: "integer" },
+              valorUnitarioReais: { type: "number" },
+              nome: { type: "string" },
+            },
+            required: ["item"],
+          },
+        },
+        removerItens: { type: "array", items: { type: "integer" }, description: "Números dos itens a remover (n de buscar_orcamentos)" },
         removerItensComNome: { type: "array", items: { type: "string" }, description: "Nome (ou parte do nome) de cada item a remover" },
         novoDesconto: { type: "number", description: "Novo valor de desconto em reais, substitui o atual" },
         novasObservacoes: { type: "string" },
@@ -2358,6 +2413,8 @@ const FERRAMENTAS: Ferramenta[] = [
         orcamentoId?: string;
         numero?: number;
         adicionarItens?: { produtoId?: string; nome?: string; quantidade?: number; valorUnitarioReais?: number }[];
+        alterarItens?: { item: number; quantidade?: number; valorUnitarioReais?: number; nome?: string }[];
+        removerItens?: number[];
         removerItensComNome?: string[];
         novoDesconto?: number;
         novasObservacoes?: string;
@@ -2400,8 +2457,28 @@ const FERRAMENTAS: Ferramenta[] = [
         valorUnitarioCentavos: i.valorUnitarioCentavos,
       }));
 
+      const avisos: string[] = [];
+      const removidos: string[] = [];
+      for (const m of a.alterarItens ?? []) {
+        const alvo = itensFinais[Math.trunc(m.item) - 1];
+        if (!alvo) {
+          avisos.push(`Não tem item ${m.item} (vai de 1 a ${itensFinais.length}).`);
+          continue;
+        }
+        if (typeof m.quantidade === "number" && m.quantidade >= 1) alvo.quantidade = Math.round(m.quantidade);
+        if (typeof m.valorUnitarioReais === "number" && m.valorUnitarioReais >= 0) alvo.valorUnitarioCentavos = reaisParaCentavos(m.valorUnitarioReais);
+        if (m.nome?.trim()) alvo.nome = m.nome.trim();
+      }
+      if (a.removerItens && a.removerItens.length > 0) {
+        const fora = new Set(a.removerItens.map((n) => Math.trunc(n) - 1));
+        for (const n of a.removerItens) if (!itensFinais[Math.trunc(n) - 1]) avisos.push(`Não tem item ${n} pra remover.`);
+        removidos.push(...itensFinais.filter((_, i) => fora.has(i)).map((i) => i.nome));
+        itensFinais = itensFinais.filter((_, i) => !fora.has(i));
+      }
       if (a.removerItensComNome && a.removerItensComNome.length > 0) {
         const termos = a.removerItensComNome.map((t) => t.toLowerCase());
+        for (const t of termos) if (!itensFinais.some((i) => i.nome.toLowerCase().includes(t))) avisos.push(`Nenhum item com "${t}" no nome.`);
+        removidos.push(...itensFinais.filter((i) => termos.some((t) => i.nome.toLowerCase().includes(t))).map((i) => i.nome));
         itensFinais = itensFinais.filter((i) => !termos.some((t) => i.nome.toLowerCase().includes(t)));
       }
 
@@ -2444,7 +2521,13 @@ const FERRAMENTAS: Ferramenta[] = [
         itens: itensFinais,
       });
       const total = calcularTotalCentavos(itensFinais, descontoCentavos);
-      return { numero: atualizado.numero, totalItens: itensFinais.length, total: centavosParaReais(total) };
+      return {
+        numero: atualizado.numero,
+        itens: itensNumerados(itensFinais),
+        total: centavosParaReais(total),
+        ...(removidos.length ? { removidos } : {}),
+        ...(avisos.length ? { avisos } : {}),
+      };
     },
   },
   {
@@ -5413,9 +5496,46 @@ const FERRAMENTAS: Ferramenta[] = [
     },
   },
   {
+    // Pedido de 2026-12-03: "eu já te mandei o valor" — o histórico só leva as últimas trocas.
+    name: "buscar_no_chat",
+    description:
+      "Procura no histórico DESTE chat com você (o que quem pede já mandou e o que você respondeu, até 30 dias): \"eu já te mandei o valor\", \"busque na nossa conversa\", \"o que eu te disse sobre o balanço\". Passe o assunto e variações (com ou sem acento). Não é o WhatsApp dos clientes — isso é buscar_conversas.",
+    input_schema: {
+      type: "object",
+      properties: {
+        termos: { type: "array", items: { type: "string" }, description: "Palavras ou trechos; acha a mensagem que tiver qualquer um" },
+        dias: { type: "integer", description: "Até quantos dias pra trás (padrão 7, até 30)" },
+      },
+      required: ["termos"],
+    },
+    async executar(args, ctx) {
+      const { termos, dias } = args as { termos?: string[]; dias?: number };
+      const procurar = (Array.isArray(termos) ? termos : []).map((t) => semAcento(String(t))).filter((t) => t.length >= 2);
+      if (!procurar.length) throw new Error("Diga o que procurar.");
+      const desde = new Date(Date.now() - Math.min(30, Math.max(1, Math.trunc(dias ?? 7))) * 24 * 60 * 60 * 1000);
+      // Só o que já tem resposta: o comando de agora fica de fora.
+      const comandos = await prisma.comandoAgente.findMany({
+        where: { identificador: ctx.identificador ?? `crm:${ctx.usuarioId}`, criadoEm: { gte: desde }, resposta: { not: null } },
+        orderBy: { criadoEm: "desc" },
+        take: 500,
+        select: { criadoEm: true, textoComando: true, resposta: true },
+      });
+      const achados = comandos.filter((c) => procurar.some((t) => semAcento(c.textoComando).includes(t) || semAcento(c.resposta ?? "").includes(t)));
+      if (!achados.length) return { encontrados: 0, aviso: "Nada com esses termos neste chat. Tente outra palavra ou mais dias." };
+      return {
+        encontrados: achados.length,
+        mensagens: achados.slice(0, 8).map((c) => ({
+          quando: c.criadoEm.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+          pedido: c.textoComando.slice(0, 800),
+          resposta: (c.resposta ?? "").slice(0, 500),
+        })),
+      };
+    },
+  },
+  {
     name: "buscar_conversas",
     description:
-      "Procura nas conversas do Atendimento (o WhatsApp dos clientes), inclusive de quem ainda não foi salvo (o nome é o próprio telefone). Filtros, combináveis: final do telefone (últimos 4+ dígitos) ou número inteiro; trecho do nome ou de qualquer mensagem (ex.: 'escorregador', 'São Francisco'); período (conversas com mensagem hoje/ontem/semana/mês). Sem filtro nenhum = conversas com mensagem hoje. Devolve contatoId e conversaId, nome, se o nome já está salvo, telefone, as últimas mensagens e os negócios/tarefas abertos do contato. Use quando falarem de alguém que está sendo atendido ('o contato com final 6980', 'quem chamou hoje', 'a cliente que pediu o playground de 2 torres', 'busca no atendimento/nas conversas') — depois use os IDs em atualizar_cliente (salvar o nome), criar_negocio e criar_tarefa (passando conversaId).",
+      "Procura nas conversas do Atendimento (o WhatsApp dos clientes — o histórico deste chat com você é buscar_no_chat), inclusive de quem ainda não foi salvo (o nome é o próprio telefone). Filtros, combináveis: final do telefone (últimos 4+ dígitos) ou número inteiro; trecho do nome ou de qualquer mensagem (ex.: 'escorregador', 'São Francisco'); período (conversas com mensagem hoje/ontem/semana/mês). Sem filtro nenhum = conversas com mensagem hoje. Devolve contatoId e conversaId, nome, se o nome já está salvo, telefone, as últimas mensagens e os negócios/tarefas abertos do contato. Use quando falarem de alguém que está sendo atendido ('o contato com final 6980', 'quem chamou hoje', 'a cliente que pediu o playground de 2 torres', 'busca no atendimento/nas conversas') — depois use os IDs em atualizar_cliente (salvar o nome), criar_negocio e criar_tarefa (passando conversaId).",
     input_schema: {
       type: "object",
       properties: {
@@ -5908,7 +6028,8 @@ Regras:
 - Sempre que o comando envolver um cliente, produto, negócio, tarefa, cotação ou contrato por nome, use a ferramenta de busca correspondente primeiro (busca aproximada, tolera erro de digitação) pra achar o ID certo antes de criar ou editar algo. Antes de responder qualquer pergunta que dependa de dado do CRM (preço, orçamento, cotação, contato, contrato, negócio...), busque de verdade com a ferramenta certa em vez de responder de memória ou chutar — o Marcos pode te pedir pra cruzar informação de vários lugares (ex: "qual o preço desse produto na lista e o que tem cotado pra esse cliente") numa mesma pergunta.
 - Se o resultado de uma ferramenta vier com "ambiguo": true e uma lista de "opcoes", isso significa que a busca achou mais de um resultado parecido — liste as opções pro Marcos escolher, não tente adivinhar qual ele quis dizer.
 - Antes de criar ou mover um negócio, use buscar_funis_etapas pra saber os IDs certos de funil/etapa.
-- Você tem acesso ao histórico recente da conversa — "esse orçamento", "ele", "o cliente que acabei de criar" etc. se referem ao que apareceu nas mensagens anteriores. Não peça pra repetir uma informação que já foi dada antes.
+- Você tem acesso ao histórico recente da conversa — "esse orçamento", "ele", "o cliente que acabei de criar" etc. se referem ao que apareceu nas mensagens anteriores. Não peça pra repetir uma informação que já foi dada antes. O histórico só traz as últimas trocas das últimas horas: quando disserem "eu já te mandei", "busque na nossa conversa" ou falarem de algo dito antes que você não vê, procure com buscar_no_chat antes de dizer que não recebeu (buscar_conversas é o WhatsApp dos clientes).
+- Itens de um orçamento: buscar_orcamentos com numero traz a lista numerada. Veja antes de mexer; mudar preço, quantidade ou nome de um item → atualizar_orcamento com alterarItens (pelo número); tirar → removerItens. Nunca adivinhe o nome de um item nem tente abrir o link do PDF do orçamento (pede login).
 - Ferramentas sensíveis (enviar por WhatsApp ou e-mail, excluir orçamento, marcar negócio como perdido) nunca executam de primeira — o resultado da ferramenta vai te dizer que está pendente de confirmação. IMPORTANTE: pra propor uma ação sensível você TEM que chamar a ferramenta de verdade — nunca descreva a ação em texto puro perguntando "posso confirmar?" sem chamar a ferramenta, porque nesse caso o sistema não sabe o que confirmar depois. A chamada da ferramenta É o pedido de confirmação. Depois de chamá-la, pergunte a confirmação pro Marcos com suas próprias palavras, mencionando os detalhes principais.
 - Ações de edição/criação normais (cliente, produto, preço, orçamento, negócio, tarefa) executam direto, sem pedir confirmação — só pare pra confirmar nas ferramentas marcadas como sensíveis.
 - Enviar orçamento por WhatsApp ou e-mail já manda o PDF de verdade anexado, automaticamente — não precisa de um comando separado pra "mandar em PDF". Se o Marcos pedir só o link/arquivo pra ver aqui no chat mesmo (sem mandar pro cliente), use obter_link_pdf_orcamento.
@@ -5960,8 +6081,10 @@ async function montarSystemPromptDinamico(rascunhoId: string | null, canal: Cana
   return linhas.join("\n");
 }
 
-const JANELA_HISTORICO_MS = 30 * 60 * 1000; // conversas de mais de 30min atrás não entram como contexto
-const MAX_TROCAS_HISTORICO = 6;
+// Pedido de 2026-12-03: um valor mandado 32 min (e 13 trocas) antes já tinha
+// saído da memória. Mais antigo que isso, o agente procura com buscar_no_chat.
+const JANELA_HISTORICO_MS = 3 * 60 * 60 * 1000;
+const MAX_TROCAS_HISTORICO = 16;
 
 /** Busca as últimas trocas dessa origem pra dar memória de curto prazo ao agente — sem isso, "manda esse orçamento" não sabe qual "esse". */
 async function buscarHistoricoRecente(identificador: string): Promise<Anthropic.MessageParam[]> {
