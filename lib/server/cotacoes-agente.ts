@@ -4,14 +4,15 @@ import { prisma } from "@/lib/db";
 import { URL_BASE } from "@/lib/constants/app";
 import { buscarCotacoesSimilar } from "@/lib/server/busca-similar";
 import { diaBrasilia } from "@/lib/utils/brasilia";
-import { campoDeTexto } from "@/lib/utils/cotacao-fornecedor";
-import { escolherPreco, mesmaUnidade, mensagemResumoCotacao, type OpcoesResumo, type PrecoDaBase } from "@/lib/utils/cotacao-agente";
+import { campoDeTexto, normalizarBusca } from "@/lib/utils/cotacao-fornecedor";
+import { escolherPreco, itensUsados, mesmaUnidade, mensagemResumoCotacao, type OpcoesResumo, type PrecoDaBase } from "@/lib/utils/cotacao-agente";
 import type { MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
 
 // O agente monta a cotação da calculadora (Cadastros → Cotações) com o custo
 // da base de preços — pedido de 2026-12-01. Sempre no modo "por item"
 // (Outros): cada linha com o seu markup e imposto, como na planilha
-// Outros-Cotação. Playground e Kidplay, com a lista padrão, seguem na tela.
+// Outros-Cotação. Playground e Kidplay (lista padrão e resumo único) o agente
+// ajusta desde 2026-12-03: linhas pelo nome, mão de obra, frete, instalação.
 
 const SECAO_DO_AGENTE = "Itens";
 const MARKUP_PADRAO = 1.9;
@@ -153,39 +154,141 @@ export type MudancaDeItem = {
   remover?: boolean | null;
   markup?: number | null;
   impostoPercentual?: number | null;
+  /** Reais, na linha (só Outros). */
+  frete?: number | null;
+  instalacao?: number | null;
 };
 
-/** "O item 2 custa 45", "tira o 3", "põe mais 2 bancos", "markup 2": muda e devolve o resumo atualizado. Só na cotação do modo por item. */
+/** O resumo único de Playground/Kidplay/Brinquedos, como os campos da tela. Valores em reais. */
+export type AjusteDoResumo = {
+  adicional?: number | null;
+  instalacaoPercentual?: number | null;
+  freteKm?: number | null;
+  fretePorKm?: number | null;
+  imposto?: number | null;
+};
+
+/** Linha da lista padrão pelo nome ("2 escorregadores duplos", "o coqueiro custa 400"). */
+export type LinhaDaLista = { nome: string; quantidade?: number | null; custoUnitario?: number | null };
+
+export type AjusteMaoDeObra = { nome?: string | null; valor: number };
+
+function naoNegativo(v: number | null | undefined): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+const PALAVRAS_DA_MAO_DE_OBRA = new Set(["mao", "de", "obra", "do", "da", "o", "a"]);
+const palavras = (texto: string) => normalizarBusca(texto).split(" ").filter(Boolean);
+
+/** "Mão de obra TL" pelo pedido "a do TL"; com um campo só, é ele. */
+function indiceDaMaoDeObra(lista: MaoDeObraItem[], nome: string | null | undefined): number {
+  if (lista.length === 1) return 0;
+  const pedido = new Set(palavras(nome ?? ""));
+  return lista.findIndex((m) => {
+    const chave = palavras(m.label).filter((p) => !PALAVRAS_DA_MAO_DE_OBRA.has(p));
+    return chave.length > 0 && chave.every((p) => pedido.has(p));
+  });
+}
+
+/** A linha da lista pelo nome: igual, senão a única que tem todas as palavras do pedido. */
+function linhaPeloNome<T extends { nome: string }>(itens: T[], nome: string): T | T[] | null {
+  const alvo = normalizarBusca(nome);
+  const iguais = itens.filter((i) => normalizarBusca(i.nome) === alvo);
+  if (iguais.length === 1) return iguais[0];
+  const pedido = palavras(nome);
+  const parecidas = itens.filter((i) => {
+    const doItem = palavras(i.nome);
+    return pedido.every((p) => doItem.some((d) => d.startsWith(p) || p.startsWith(d)));
+  });
+  if (parecidas.length === 1) return parecidas[0];
+  return parecidas.length ? parecidas : null;
+}
+
+/**
+ * "O item 2 custa 45", "tira o 3", "põe mais 2 bancos", "markup 2": muda e devolve o resumo atualizado.
+ * Outros: cada linha com o seu markup, imposto, frete e instalação. Playground/Kidplay/Brinquedos
+ * (pedido de 2026-12-03): linhas da lista padrão pelo nome, mão de obra e o resumo único.
+ */
 export async function ajustarCotacaoDoAgente(input: {
   usuarioId: string;
   numero?: number | null;
   itens?: MudancaDeItem[] | null;
   adicionarItens?: ItemPedido[] | null;
+  linhas?: LinhaDaLista[] | null;
+  maoDeObra?: AjusteMaoDeObra[] | null;
+  resumo?: AjusteDoResumo | null;
   markup?: number | null;
   impostoPercentual?: number | null;
   titulo?: string | null;
 }): Promise<ResultadoCotacaoAgente> {
   const cotacao = await cotacaoAlvo(input.usuarioId, input.numero);
   if (!cotacao) return { mensagem: input.numero ? `Não achei a cotação nº ${input.numero}.` : "Não achei cotação sua de hoje — me diga o número.", cotacaoId: null };
-  if (cotacao.tipo !== "OUTROS") {
-    return { mensagem: `A cotação nº ${cotacao.numero} é de ${cotacao.tipo.toLowerCase()}, com a lista padrão da planilha — ajuste na tela: ${URL_BASE}/cadastros/cotacoes/${cotacao.id}`, cotacaoId: cotacao.id };
-  }
+  const porItem = cotacao.tipo === "OUTROS";
   const base = await carregarBasePrecos();
   const avisos: string[] = [];
   const markupAtual = cotacao.itens[0]?.markup ?? MARKUP_PADRAO;
   const impostoAtual = cotacao.itens[0]?.impostoPercentual ?? IMPOSTO_PADRAO;
   const markup = markupValido(input.markup) ?? null;
   const impostoPercentual = impostoValido(input.impostoPercentual) ?? null;
+  // A numeração do resumo: em Outros, todos os itens; nas outras, só os com quantidade.
+  const usados = itensUsados(cotacao);
+  const dadosDaCotacao: Prisma.CotacaoUpdateInput = {};
+  // Na lista padrão, "põe 10 de Rede" é a linha que já existe: só ganha a quantidade.
+  const linhasPedidas: LinhaDaLista[] = [...(input.linhas ?? [])];
+  const itensNovos: ItemPedido[] = [];
+  for (const p of input.adicionarItens ?? []) {
+    const nome = campoDeTexto(p.descricao);
+    if (!porItem && nome && linhaPeloNome(cotacao.itens, nome)) linhasPedidas.push({ nome, quantidade: p.quantidade ?? 1, custoUnitario: p.custoUnitario });
+    else itensNovos.push(p);
+  }
+
+  if (!porItem) {
+    if (impostoPercentual !== null) avisos.push("Nessa cotação o imposto é um valor em reais no resumo — me diga quanto.");
+    if (input.itens?.some((m) => m.markup != null || m.impostoPercentual != null)) avisos.push("Nessa cotação o markup é um só, o do resumo.");
+    if (input.itens?.some((m) => m.frete != null || m.instalacao != null)) avisos.push("Nessa cotação frete e instalação vão no resumo (km do frete e % da instalação).");
+    if (markup !== null) dadosDaCotacao.markup = markup;
+    const r = input.resumo ?? {};
+    const adicional = naoNegativo(r.adicional);
+    const instalacao = naoNegativo(r.instalacaoPercentual);
+    const freteKm = naoNegativo(r.freteKm);
+    const fretePorKm = naoNegativo(r.fretePorKm);
+    const imposto = naoNegativo(r.imposto);
+    if (adicional !== undefined) dadosDaCotacao.adicionalCentavos = Math.round(adicional * 100);
+    if (instalacao !== undefined) dadosDaCotacao.instalacaoPercentual = instalacao;
+    if (freteKm !== undefined) dadosDaCotacao.freteKm = freteKm;
+    if (fretePorKm !== undefined) dadosDaCotacao.fretePrecoPorKmCentavos = Math.round(fretePorKm * 100);
+    if (imposto !== undefined) dadosDaCotacao.impostoCentavos = Math.round(imposto * 100);
+    if (input.maoDeObra?.length) {
+      const lista = [...(cotacao.maoDeObra as unknown as MaoDeObraItem[])];
+      for (const m of input.maoDeObra) {
+        const valor = naoNegativo(m.valor);
+        if (valor === undefined) continue;
+        const i = indiceDaMaoDeObra(lista, m.nome);
+        if (i < 0) {
+          avisos.push(lista.length ? `Mão de obra: diga qual — ${lista.map((x) => x.label).join(" ou ")}.` : "Essa cotação não tem campo de mão de obra.");
+          continue;
+        }
+        lista[i] = { ...lista[i], valorCentavos: Math.round(valor * 100) };
+      }
+      dadosDaCotacao.maoDeObra = lista;
+    }
+  } else if (input.resumo && Object.values(input.resumo).some((v) => v != null)) {
+    avisos.push('Na cotação por item, frete e instalação vão em cada item ("o frete do item 2 é 300").');
+  } else if (input.maoDeObra?.length) {
+    avisos.push("A cotação por item não tem mão de obra separada — entra como um item.");
+  }
 
   await prisma.$transaction(async (tx) => {
     for (const m of input.itens ?? []) {
-      const atual = cotacao.itens[m.item - 1];
+      const atual = usados[m.item - 1];
       if (!atual) {
-        avisos.push(`Não tem item ${m.item} na cotação (vai de 1 a ${cotacao.itens.length}).`);
+        avisos.push(usados.length ? `Não tem item ${m.item} na cotação (vai de 1 a ${usados.length}).` : `Não tem item ${m.item}: a cotação ainda não tem itens.`);
         continue;
       }
       if (m.remover) {
-        await tx.cotacaoItem.delete({ where: { id: atual.id } });
+        // Na lista padrão a linha fica (só zera a quantidade); o que o agente incluiu sai.
+        if (porItem || atual.secao === SECAO_DO_AGENTE) await tx.cotacaoItem.delete({ where: { id: atual.id } });
+        else await tx.cotacaoItem.update({ where: { id: atual.id }, data: { quantidade: 0 } });
         continue;
       }
       const dados: Prisma.CotacaoItemUpdateInput = {};
@@ -197,31 +300,75 @@ export async function ajustarCotacaoDoAgente(input: {
       }
       if (typeof m.custoUnitario === "number" && Number.isFinite(m.custoUnitario) && m.custoUnitario >= 0) dados.custoUnitarioCentavos = Math.round(m.custoUnitario * 100);
       if (typeof m.quantidade === "number" && Number.isFinite(m.quantidade) && m.quantidade > 0) dados.quantidade = m.quantidade;
-      const markupDoItem = markupValido(m.markup);
-      const impostoDoItem = impostoValido(m.impostoPercentual);
-      if (markupDoItem !== undefined) dados.markup = markupDoItem;
-      if (impostoDoItem !== undefined) dados.impostoPercentual = impostoDoItem;
+      if (porItem) {
+        const markupDoItem = markupValido(m.markup);
+        const impostoDoItem = impostoValido(m.impostoPercentual);
+        const frete = naoNegativo(m.frete);
+        const instalacao = naoNegativo(m.instalacao);
+        if (markupDoItem !== undefined) dados.markup = markupDoItem;
+        if (impostoDoItem !== undefined) dados.impostoPercentual = impostoDoItem;
+        if (frete !== undefined) dados.freteCentavos = Math.round(frete * 100);
+        if (instalacao !== undefined) dados.instalacaoCentavos = Math.round(instalacao * 100);
+      }
       if (Object.keys(dados).length) await tx.cotacaoItem.update({ where: { id: atual.id }, data: dados });
     }
-    const novos = (input.adicionarItens ?? [])
-      .map((p, n) => calcularItem(p, base, cotacao.itens.length + n + 1, avisos))
+    for (const l of linhasPedidas) {
+      if (porItem) {
+        avisos.push(`"${l.nome}": na cotação por item, diga o número do item.`);
+        continue;
+      }
+      const achada = linhaPeloNome(cotacao.itens, l.nome);
+      if (!achada) {
+        avisos.push(`Não achei "${l.nome}" na lista da cotação. Se for item novo, diga "inclui ${l.nome}" com a quantidade.`);
+        continue;
+      }
+      if (Array.isArray(achada)) {
+        avisos.push(`"${l.nome}" pode ser ${achada.slice(0, 5).map((i) => i.nome).join(", ")} — diga qual.`);
+        continue;
+      }
+      const dados: Prisma.CotacaoItemUpdateInput = {};
+      const quantidade = naoNegativo(l.quantidade);
+      const custo = naoNegativo(l.custoUnitario);
+      if (quantidade !== undefined) dados.quantidade = quantidade;
+      if (custo !== undefined) dados.custoUnitarioCentavos = Math.round(custo * 100);
+      if (Object.keys(dados).length) await tx.cotacaoItem.update({ where: { id: achada.id }, data: dados });
+    }
+    const novos = itensNovos
+      .map((p, n) => calcularItem(p, base, usados.length + n + 1, avisos))
       .filter((i): i is ItemCalculado => i !== null);
     const ordem = Math.max(-1, ...cotacao.itens.map((i) => i.ordem)) + 1;
     if (novos.length) {
       await tx.cotacaoItem.createMany({
-        data: novos.map((i, n) => ({ ...i, cotacaoId: cotacao.id, secao: SECAO_DO_AGENTE, ordem: ordem + n, markup: i.markup ?? markup ?? markupAtual, impostoPercentual: i.impostoPercentual ?? impostoPercentual ?? impostoAtual })),
+        data: novos.map((i, n) => ({
+          nome: i.nome,
+          quantidade: i.quantidade,
+          custoUnitarioCentavos: i.custoUnitarioCentavos,
+          cotacaoId: cotacao.id,
+          secao: SECAO_DO_AGENTE,
+          ordem: ordem + n,
+          ...(porItem ? { markup: i.markup ?? markup ?? markupAtual, impostoPercentual: i.impostoPercentual ?? impostoPercentual ?? impostoAtual } : {}),
+        })),
       });
     }
-    if (markup !== null || impostoPercentual !== null) {
+    if (porItem && (markup !== null || impostoPercentual !== null)) {
       await tx.cotacaoItem.updateMany({ where: { cotacaoId: cotacao.id }, data: { ...(markup !== null ? { markup } : {}), ...(impostoPercentual !== null ? { impostoPercentual } : {}) } });
     }
     const titulo = campoDeTexto(input.titulo)?.slice(0, 200);
+    if (titulo) dadosDaCotacao.titulo = titulo;
     // Sempre atualiza: é o atualizadoEm que faz desta a "última cotação" de quem pede.
-    await tx.cotacao.update({ where: { id: cotacao.id }, data: titulo ? { titulo } : { atualizadoEm: new Date() } });
+    await tx.cotacao.update({ where: { id: cotacao.id }, data: { ...dadosDaCotacao, atualizadoEm: new Date() } });
   });
 
   const atualizada = await prisma.cotacao.findUniqueOrThrow({ where: { id: cotacao.id }, include: INCLUIR_ITENS });
   return { mensagem: resumir(atualizada, base, { cabecalho: "ajustada", avisos }), cotacaoId: atualizada.id };
+}
+
+/** Apaga a cotação da calculadora (os itens vão junto). */
+export async function excluirCotacaoDoAgente(numero: number): Promise<{ numero: number; titulo: string } | null> {
+  const cotacao = await prisma.cotacao.findUnique({ where: { numero }, select: { id: true, numero: true, titulo: true } });
+  if (!cotacao) return null;
+  await prisma.cotacao.delete({ where: { id: cotacao.id } });
+  return { numero: cotacao.numero, titulo: cotacao.titulo };
 }
 
 /** Resumo de uma cotação pronta (qualquer tipo): pelo número, pelo nome ou a última de quem pede. */

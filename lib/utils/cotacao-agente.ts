@@ -91,7 +91,7 @@ export type CotacaoDaCalculadora = {
 };
 
 /** Itens que entram na conta: em Outros, todos; nas outras (com a lista padrão da planilha), só os com quantidade. */
-export function itensUsados(c: Pick<CotacaoDaCalculadora, "tipo" | "itens">): ItemDaCalculadora[] {
+export function itensUsados<I extends ItemDaCalculadora>(c: { tipo: CotacaoDaCalculadora["tipo"]; itens: I[] }): I[] {
   return c.tipo === "OUTROS" ? c.itens : c.itens.filter((i) => i.quantidade > 0);
 }
 
@@ -207,9 +207,13 @@ export function mensagemResumoCotacao(c: CotacaoDaCalculadora, opcoes: OpcoesRes
     linhas.push(`🧾 Imposto${impostos.length === 1 ? ` (${percentual(impostos[0])})` : ""}: ${reais(t.impostoCentavos)}`);
   } else {
     linhas.push(`💰 Materiais: ${reais(t.custoItensCentavos)}`);
-    if (t.maoDeObraCentavos) linhas.push(`👷 Mão de obra: ${reais(t.maoDeObraCentavos)}`);
+    const maoDeObra = c.maoDeObra.filter((m) => m.valorCentavos > 0);
+    const detalhe = maoDeObra.length > 1 ? ` (${maoDeObra.map((m) => `${m.label.replace(/^m[ãa]o de obra\s*/i, "")} ${reais(m.valorCentavos)}`).join(" · ")})` : "";
+    if (t.maoDeObraCentavos) linhas.push(`👷 Mão de obra: ${reais(t.maoDeObraCentavos)}${detalhe}`);
+    if (c.adicionalCentavos) linhas.push(`➕ Adicional: ${reais(c.adicionalCentavos)}`);
     if (t.instalacaoCentavos) linhas.push(`🔧 Instalação (${percentual(c.instalacaoPercentual)}): ${reais(t.instalacaoCentavos)}`);
-    if (t.freteCentavos) linhas.push(`🚚 Frete: ${reais(t.freteCentavos)}`);
+    if (t.freteCentavos) linhas.push(`🚚 Frete (${numero(c.freteKm)} km × ${reais(c.fretePrecoPorKmCentavos)}): ${reais(t.freteCentavos)}`);
+    if (c.impostoCentavos) linhas.push(`🧾 Imposto: ${reais(c.impostoCentavos)}`);
     linhas.push(`🏷️ Total pro cliente: *${reais(t.vendaCentavos)}* (markup ${numero(c.markup)})`);
   }
   linhas.push(`📈 Lucro: ${reais(t.lucroCentavos)} (${percentual(t.percentualLucro)})${semPreco.length ? " — sem os itens sem preço" : ""}`);
@@ -219,7 +223,7 @@ export function mensagemResumoCotacao(c: CotacaoDaCalculadora, opcoes: OpcoesRes
     linhas.push(
       "",
       `❓ Não achei preço na base de: ${semPreco.join("; ")}.`,
-      c.tipo === "OUTROS" ? 'Me diga quanto custa cada um (ex.: "o item 2 custa 45 o m²") que eu completo a cotação.' : "Complete na tela pelo link abaixo.",
+      'Me diga quanto custa cada um (ex.: "o item 2 custa 45 o m²") que eu completo a cotação.',
     );
   }
   linhas.push(`📂 Cadastros → Cotações: ${opcoes.link}`);

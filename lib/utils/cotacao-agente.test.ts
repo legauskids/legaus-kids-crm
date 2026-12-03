@@ -118,4 +118,28 @@ describe("totais e resumo da cotação", () => {
     expect(m).toContain("👷 Mão de obra: R$ 1.000,00");
     expect(m).toContain("🏷️ Total pro cliente:");
   });
+
+  it("Kidplay: mão de obra de cada um, adicional, frete, instalação e imposto do resumo", () => {
+    const m = mensagemResumoCotacao(
+      {
+        ...OUTROS,
+        tipo: "KIDPLAY",
+        itens: [item("Rede", 10, 2000)],
+        maoDeObra: [
+          { label: "Mão de obra TL", valorCentavos: 50000 },
+          { label: "Mão de obra Estofador", valorCentavos: 30000 },
+        ],
+        adicionalCentavos: 10000,
+        freteKm: 100,
+        impostoCentavos: 15000,
+      },
+      { base: BASE, hoje, link: "l" },
+    );
+    expect(m).toContain("👷 Mão de obra: R$ 800,00 (TL R$ 500,00 · Estofador R$ 300,00)");
+    expect(m).toContain("➕ Adicional: R$ 100,00");
+    expect(m).toContain("🔧 Instalação (5%): R$ 100,00");
+    expect(m).toContain("🚚 Frete (100 km × R$ 5,00): R$ 500,00");
+    expect(m).toContain("🧾 Imposto: R$ 150,00");
+    expect(m).toContain("🏷️ Total pro cliente: *R$ 2.600,00* (markup 1,9)");
+  });
 });
