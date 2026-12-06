@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useTransition, type PointerEvent as Pointe
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Crosshair, Expand, Loader2, Plus, RotateCcw, ScanSearch, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Clapperboard, Crosshair, Expand, Loader2, Plus, RotateCcw, ScanSearch, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,7 +41,8 @@ import {
 // — a que vai ser aprovada e publicada — é sempre a do servidor, mostrada ao
 // lado depois de salvar. A logo só muda de tamanho e posição.
 
-type FotoPost = { id: string; largura: number; altura: number };
+/** video: quadro de um vídeo do post (2026-12-05) — a arte com ele sai em vídeo, com esta marca por cima. */
+type FotoPost = { id: string; largura: number; altura: number; video?: boolean };
 type Selecao = { tipo: "foto"; i: number } | { tipo: "elemento"; id: string } | null;
 type Arrasto = { alvo: NonNullable<Selecao>; x0: number; y0: number; inicio: DadosArte };
 
@@ -422,19 +423,29 @@ export function EditorArte(props: {
                     <div className="space-y-1.5">
                       <Label>Trocar a foto</Label>
                       <div className="grid grid-cols-5 gap-1.5">
-                        {fotosPost.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => trocarFoto(i, { imagemId: p.id, fx: 0.5, fy: 0.5, zoom: 1 })}
-                            className={`aspect-square overflow-hidden rounded-md border-2 ${p.id === f.imagemId ? "border-primary" : "border-transparent"}`}
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={`/api/imagem/postagem-imagem/${p.id}`} alt="" className="size-full object-cover" loading="lazy" />
-                          </button>
-                        ))}
+                        {/* Vídeo só entra em arte de uma foto (não divide slide). */}
+                        {fotosPost
+                          .filter((p) => !p.video || dados.fotos.length === 1)
+                          .map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              title={p.video ? "Vídeo" : undefined}
+                              onClick={() => trocarFoto(i, { imagemId: p.id, fx: 0.5, fy: 0.5, zoom: 1 })}
+                              className={`relative aspect-square overflow-hidden rounded-md border-2 ${p.id === f.imagemId ? "border-primary" : "border-transparent"}`}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={`/api/imagem/postagem-imagem/${p.id}`} alt="" className="size-full object-cover" loading="lazy" />
+                              {p.video && <Clapperboard className="absolute top-1 left-1 size-4 rounded bg-black/60 p-0.5 text-white" />}
+                            </button>
+                          ))}
                       </div>
                     </div>
+                  )}
+                  {fotosPost.find((p) => p.id === f.imagemId)?.video && (
+                    <p className="text-xs text-muted-foreground">
+                      Esta arte sai em vídeo: o que você ajusta aqui (enquadramento, título, selos e logo) vale pro vídeo inteiro. O trecho e o som ficam na tela do post.
+                    </p>
                   )}
                 </>
               );

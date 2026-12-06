@@ -23,6 +23,7 @@ import {
 import { comMaiuscula, type AlvoFoto, type ConteudoPostagem, type DadosArte, type TextosPostagem } from "@/lib/utils/postagem-arte";
 import { conversarSobrePost } from "@/lib/server/marketing-agente";
 import { escolherMusicaDoPost, excluirMusica } from "@/lib/server/musicas-story";
+import { ajustarVideoDoPost, artesEmVideo, emSegundoPlano, montarVideosDoPost } from "@/lib/server/postagem-video";
 import { transcreverAudio } from "@/lib/server/transcricao";
 import type { StatusPostagem } from "@prisma/client";
 
@@ -35,6 +36,22 @@ function revalidar(id?: string) {
 
 function erro(e: unknown, padrao: string): { ok: false; error: string } {
   return { ok: false, error: e instanceof Error ? e.message : padrao };
+}
+
+/** Depois de mexer no post: os vídeos que mudaram são montados em segundo plano (vídeos nos posts, 2026-12-05). */
+function montarVideosDepois(postagemId: string) {
+  emSegundoPlano(() => montarVideosDoPost(postagemId));
+}
+
+/** Vídeos do post que ainda não estão prontos (pra não aprovar nem publicar o que não deu pra ver). */
+async function videosPorMontar(postagemId: string): Promise<string | null> {
+  const artes = await artesEmVideo(postagemId);
+  const faltam = artes.filter((a) => !a.pronto);
+  if (!faltam.length) return null;
+  montarVideosDepois(postagemId);
+  const comErro = faltam.find((a) => a.erro);
+  if (comErro) return `O vídeo da arte ${comErro.ordem + 1} não ficou pronto (${comErro.erro}). Mexa no trecho ou no som e tente de novo.`;
+  return `Os vídeos ainda estão sendo montados (${artes.length - faltam.length} de ${artes.length} prontos) — leva uns minutos; a tela atualiza sozinha.`;
 }
 
 const CONTEUDOS: ConteudoPostagem[] = ["ENTREGA", "INSTALACAO", "TBT", "PRODUTO", "BENEFICIOS"];
@@ -68,13 +85,14 @@ export async function criarPostagemAction(input: NovaPostagemInput): Promise<Res
   }
 }
 
-/** Uma foto por chamada — o celular já reduz antes de mandar. */
+/** Uma foto por chamada — o celular já reduz antes de mandar. `ordem`: a posição entre as fotos e os vídeos. */
 export async function enviarFotoAction(postagemId: string, formData: FormData): Promise<Resultado> {
   await requireModulo("marketing");
   const foto = formData.get("foto");
   if (!(foto instanceof File) || foto.size === 0) return { ok: false, error: "Foto vazia." };
+  const ordem = Number(formData.get("ordem"));
   try {
-    await adicionarFoto(postagemId, Buffer.from(await foto.arrayBuffer()), foto.type);
+    await adicionarFoto(postagemId, Buffer.from(await foto.arrayBuffer()), foto.type, Number.isInteger(ordem) && ordem >= 0 ? ordem : undefined);
     return { ok: true };
   } catch (e) {
     return erro(e, "Não consegui ler essa foto.");
@@ -87,6 +105,7 @@ export async function concluirPostagemAction(postagemId: string): Promise<Result
   try {
     await montarArtesDaPostagem(postagemId);
     const legenda = await gerarLegendaDaPostagem(postagemId);
+    montarVideosDepois(postagemId);
     revalidar(postagemId);
     return { ok: true, legendaGerada: Boolean(legenda) };
   } catch (e) {
@@ -122,6 +141,7 @@ export async function salvarTextosAction(postagemId: string, textos: TextosPosta
   if (!limpos.titulo[0] && !limpos.titulo[1]) return { ok: false, error: "O título não pode ficar vazio." };
   try {
     await atualizarTextosPostagem(postagemId, limpos);
+    montarVideosDepois(postagemId);
     revalidar(postagemId);
     return { ok: true };
   } catch (e) {
@@ -134,6 +154,7 @@ export async function salvarArteAction(arteId: string, dados: Partial<DadosArte>
   await requireModulo("marketing");
   try {
     const r = await salvarDadosArte(arteId, dados);
+    montarVideosDepois(r.postagemId);
     revalidar(r.postagemId);
     revalidatePath(`/marketing/${r.postagemId}/arte/${arteId}`);
     return { ok: true, voltouPraRevisao: r.voltouPraRevisao };
@@ -145,6 +166,11 @@ export async function salvarArteAction(arteId: string, dados: Partial<DadosArte>
 export async function mudarStatusAction(postagemId: string, status: StatusPostagem): Promise<Resultado> {
   await requireModulo("marketing");
   if (!["AGUARDANDO_APROVACAO", "APROVADO", "RECUSADO"].includes(status)) return { ok: false, error: "Status inválido." };
+  // O que se aprova é o que sai: vídeo ainda sem montar não dá pra conferir.
+  if (status === "APROVADO") {
+    const falta = await videosPorMontar(postagemId);
+    if (falta) return { ok: false, error: falta };
+  }
   if (!(await atualizarStatusPostagem(postagemId, status))) return { ok: false, error: "Esse post já foi publicado (ou está sendo publicado agora)." };
   revalidar(postagemId);
   return { ok: true };
@@ -165,7 +191,10 @@ export async function conversarAction(postagemId: string, texto: string): Promis
   if (t.length > 2000) return { ok: false, error: "Mensagem longa demais — resuma em até 2.000 caracteres." };
   try {
     const r = await conversarSobrePost({ postagemId, usuarioId: user.id, texto: t });
-    if (r.mudou) revalidar(postagemId);
+    if (r.mudou) {
+      montarVideosDepois(postagemId);
+      revalidar(postagemId);
+    }
     return { ok: true, ...r };
   } catch (e) {
     return erro(e, "O assistente não conseguiu responder agora.");
@@ -191,6 +220,7 @@ export async function trocarFotosPorSlideAction(postagemId: string, porSlide: 1 
   await requireModulo("marketing");
   try {
     const r = await trocarFotosPorSlide(postagemId, porSlide === 1 ? 1 : 2);
+    montarVideosDepois(postagemId);
     revalidar(postagemId);
     return { ok: true, ...r };
   } catch (e) {
@@ -210,7 +240,7 @@ async function prepararPublicacao(postagemId: string, destinos: Destinos): Promi
 /** "Publicar agora": só post aprovado (ou agendado, ou que deu erro). Publica em segundo plano e avisa no Telegram. */
 export async function publicarAgoraAction(postagemId: string, destinos: Destinos): Promise<Resultado> {
   await requireModulo("marketing");
-  const problema = await prepararPublicacao(postagemId, destinos);
+  const problema = (await videosPorMontar(postagemId)) ?? (await prepararPublicacao(postagemId, destinos));
   if (problema) return { ok: false, error: problema };
   if (!(await reivindicarParaPublicar(postagemId, ["APROVADO", "AGENDADO", "ERRO"]))) {
     return { ok: false, error: "Só dá pra publicar post aprovado — aprove antes (ou ele já está sendo publicado)." };
@@ -264,7 +294,10 @@ export async function storyPostadoPeloCelularAction(postagemId: string): Promise
 export async function escolherMusicaAction(postagemId: string, musicaId: string | null): Promise<Resultado<{ voltouPraRevisao: boolean }>> {
   await requireModulo("marketing");
   const r = await escolherMusicaDoPost(postagemId, musicaId);
-  if (r.ok) revalidar(postagemId);
+  if (r.ok) {
+    montarVideosDepois(postagemId);
+    revalidar(postagemId);
+  }
   return r;
 }
 
@@ -282,5 +315,21 @@ export async function alvoDaFotoAction(postagemId: string, imagemId: string): Pr
     return { ok: true, alvo: await alvoDaFotoDoPost(postagemId, imagemId) };
   } catch (e) {
     return erro(e, "Não consegui olhar a foto agora.");
+  }
+}
+
+/** Trecho (início e fim, em segundos) e som de um vídeo do post. Post aprovado/agendado volta pra revisão. */
+export async function ajustarVideoAction(
+  videoId: string,
+  ajuste: { inicioSeg?: number | null; fimSeg?: number | null; semSom?: boolean },
+): Promise<Resultado<{ trecho: string; voltouPraRevisao: boolean }>> {
+  await requireModulo("marketing");
+  try {
+    const r = await ajustarVideoDoPost(videoId, ajuste);
+    montarVideosDepois(r.postagemId);
+    revalidar(r.postagemId);
+    return { ok: true, trecho: r.trecho, voltouPraRevisao: r.voltouPraRevisao };
+  } catch (e) {
+    return erro(e, "Não consegui ajustar o vídeo.");
   }
 }

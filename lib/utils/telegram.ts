@@ -26,6 +26,9 @@ type MensagemTelegram = {
   audio?: ArquivoBruto;
   photo?: ArquivoBruto[];
   document?: ArquivoBruto;
+  /** Vídeo (pedido de 2026-12-05: vídeos nos posts) e vídeo redondo ("bolinha"). */
+  video?: ArquivoBruto;
+  video_note?: ArquivoBruto;
   /** Fotos mandadas juntas (álbum) chegam em updates separados com o mesmo id. */
   media_group_id?: string;
   reply_markup?: TecladoTelegram;
@@ -36,7 +39,7 @@ export type UpdateTelegram = {
   callback_query?: { id: string; from: UsuarioTelegram; message?: { message_id: number; chat: ChatTelegram; reply_markup?: TecladoTelegram }; data?: string };
 };
 
-export type TipoMensagemTelegram = "texto" | "audio" | "foto" | "documento" | "botao" | "outro";
+export type TipoMensagemTelegram = "texto" | "audio" | "foto" | "video" | "documento" | "botao" | "outro";
 
 /** Arquivo que veio junto (áudio, a maior versão da foto, documento) — baixado pelo file_id. */
 export type ArquivoTelegram = { fileId: string; mime: string | null; nome: string | null; tamanho: number | null };
@@ -93,10 +96,21 @@ export function lerUpdate(bruto: unknown): UpdateLido | null {
 
   const m = update.message;
   if (!m?.from) return null;
-  // Foto mandada "como arquivo" (qualidade total) também é foto.
+  // Foto (ou vídeo) mandada "como arquivo" (qualidade total) também é foto (ou vídeo).
   const imagemComoArquivo = Boolean(m.document?.mime_type?.startsWith("image/"));
+  const videoComoArquivo = Boolean(m.document?.mime_type?.startsWith("video/"));
   const tipo: TipoMensagemTelegram =
-    m.voice || m.audio ? "audio" : m.photo?.length || imagemComoArquivo ? "foto" : m.document ? "documento" : m.text ? "texto" : "outro";
+    m.voice || m.audio
+      ? "audio"
+      : m.photo?.length || imagemComoArquivo
+        ? "foto"
+        : m.video || m.video_note || videoComoArquivo
+          ? "video"
+          : m.document
+            ? "documento"
+            : m.text
+              ? "texto"
+              : "outro";
   return {
     updateId: update.update_id,
     fromId: String(m.from.id),
@@ -110,7 +124,13 @@ export function lerUpdate(bruto: unknown): UpdateLido | null {
     mensagemId: m.message_id,
     botaoTexto: null,
     // Foto vem em vários tamanhos, do menor pro maior: a última é a original.
-    arquivo: arquivo(m.voice, "audio/ogg") ?? arquivo(m.audio, "audio/mpeg") ?? arquivo(m.photo?.at(-1), "image/jpeg") ?? arquivo(m.document),
+    arquivo:
+      arquivo(m.voice, "audio/ogg") ??
+      arquivo(m.audio, "audio/mpeg") ??
+      arquivo(m.photo?.at(-1), "image/jpeg") ??
+      arquivo(m.video, "video/mp4") ??
+      arquivo(m.video_note, "video/mp4") ??
+      arquivo(m.document),
     grupoMidia: m.media_group_id ?? null,
   };
 }

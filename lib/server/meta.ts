@@ -10,6 +10,8 @@ import { erroMetaLegivel, escolherPagina, faltandoPermissoes, PERMISSAO_FACEBOOK
 // META_APP_SECRET, só na Vercel e no .env do servidor).
 
 export const GRAPH = "https://graph.facebook.com/v23.0";
+/** Envio de vídeo pra Página (vídeos nos posts, 2026-12-05) é por este endereço. */
+export const GRAPH_VIDEO = "https://graph-video.facebook.com/v23.0";
 const FINALIDADE_TOKEN = "meta-token";
 
 export class ErroMeta extends Error {
@@ -24,11 +26,11 @@ export class ErroMeta extends Error {
 type Parametros = Record<string, string | undefined>;
 
 /** Chamada à Graph API; erro da Meta vira mensagem legível (ver erroMetaLegivel). */
-export async function graph<T>(caminho: string, parametros: Parametros, metodo: "GET" | "POST" = "GET"): Promise<T> {
+export async function graph<T>(caminho: string, parametros: Parametros, metodo: "GET" | "POST" = "GET", base = GRAPH): Promise<T> {
   const corpo = new URLSearchParams(Object.entries(parametros).filter((p): p is [string, string] => p[1] !== undefined));
   let resposta: Response;
   try {
-    resposta = await fetch(metodo === "GET" ? `${GRAPH}${caminho}?${corpo}` : `${GRAPH}${caminho}`, metodo === "GET" ? undefined : { method: "POST", body: corpo });
+    resposta = await fetch(metodo === "GET" ? `${base}${caminho}?${corpo}` : `${base}${caminho}`, metodo === "GET" ? undefined : { method: "POST", body: corpo });
   } catch {
     throw new ErroMeta("Falha de rede ao falar com a Meta — tente de novo.");
   }

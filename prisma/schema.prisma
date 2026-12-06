@@ -844,6 +844,9 @@ model Postagem {
   // story sai como vídeo curto (arte + trecho). Vazio = story só com a imagem.
   musicaId            String?
   musica              MusicaStory?     @relation(fields: [musicaId], references: [id], onDelete: SetNull)
+  // Vídeos no post (pedido de 2026-12-05): chat do Telegram que pediu o post
+  // e recebe cada vídeo com a marca quando fica pronto (vazio = não manda).
+  avisoTelegram       String?
   negocioId           String?
   negocio             Negocio?         @relation(fields: [negocioId], references: [id], onDelete: SetNull)
   criadoPorId         String
@@ -853,6 +856,7 @@ model Postagem {
 
   imagens PostagemImagem[]
   artes   PostagemArte[]
+  videos  PostagemVideo[]
 
   @@index([negocioId])
 }
@@ -868,7 +872,49 @@ model PostagemImagem {
   imagemTratada      Bytes?
   largura            Int?
   altura             Int?
-  criadoEm           DateTime @default(now())
+  // Quadro de um vídeo do post: as artes e o editor usam como foto; na
+  // publicação, a arte com ele vira vídeo (lib/server/postagem-video.ts).
+  videoId            String?        @unique
+  video              PostagemVideo? @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  criadoEm           DateTime       @default(now())
+}
+
+// Vídeo do post (pedido de 2026-12-05). O original fica em partes de 3 MB
+// (o limite de envio da Vercel é ~4,5 MB por chamada); o trecho (até 60 s,
+// limite do story e do carrossel do Instagram) e o som são escolhidos depois.
+model PostagemVideo {
+  id           String               @id @default(cuid())
+  postagemId   String
+  postagem     Postagem             @relation(fields: [postagemId], references: [id], onDelete: Cascade)
+  ordem        Int                  @default(0)
+  nome         String
+  mime         String
+  tamanho      Int
+  partesTotal  Int
+  // Lidos do arquivo quando chega a última parte (ffmpeg).
+  duracaoSeg   Float?
+  largura      Int?
+  altura       Int?
+  temSom       Boolean              @default(true)
+  hdr          Boolean              @default(false)
+  processadoEm DateTime?
+  inicioSeg    Float                @default(0)
+  fimSeg       Float?
+  semSom       Boolean              @default(false)
+  criadoEm     DateTime             @default(now())
+  partes       PostagemVideoParte[]
+  imagem       PostagemImagem?
+
+  @@index([postagemId])
+}
+
+model PostagemVideoParte {
+  videoId String
+  video   PostagemVideo @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  indice  Int
+  bytes   Bytes
+
+  @@id([videoId, indice])
 }
 
 // Uma arte do post (capa, slide do carrossel ou story). `dados` é o modelo do
@@ -905,15 +951,33 @@ model MusicaStory {
   postagens  Postagem[]
 }
 
-// Vídeo do story com música (arte + trecho, MP4), montado na primeira vez que
-// é pedido. `chave` = versão da arte + música: mudou uma das duas, é refeito.
-// Tabela à parte pra não mexer no atualizadoEm da arte (que versiona a tela).
+// MP4 da arte: o story com música (arte + trecho) ou, desde 2026-12-05, a arte
+// cujo quadro é de um vídeo (o vídeo com a marca por cima). `chave` = versão
+// da arte + música + trecho/som: mudou, é refeito. Tabela à parte pra não
+// mexer no atualizadoEm da arte (que versiona a tela).
+// Desde 2026-12-05 o MP4 fica em partes (`partes`); `video` só nos antigos.
+// montandoChave/montandoDesde: a montagem em andamento (uma por vez).
 model PostagemArteVideo {
-  arteId   String       @id
-  arte     PostagemArte @relation(fields: [arteId], references: [id], onDelete: Cascade)
-  chave    String
-  video    Bytes
-  criadoEm DateTime     @default(now())
+  arteId        String                   @id
+  arte          PostagemArte             @relation(fields: [arteId], references: [id], onDelete: Cascade)
+  chave         String
+  video         Bytes?
+  tamanho       Int                      @default(0)
+  partesTotal   Int                      @default(0)
+  montandoChave String?
+  montandoDesde DateTime?
+  erro          String?
+  criadoEm      DateTime                 @default(now())
+  partes        PostagemArteVideoParte[]
+}
+
+model PostagemArteVideoParte {
+  arteId String
+  video  PostagemArteVideo @relation(fields: [arteId], references: [arteId], onDelete: Cascade)
+  indice Int
+  bytes  Bytes
+
+  @@id([arteId, indice])
 }
 
 enum TipoCotacao {

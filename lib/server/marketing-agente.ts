@@ -17,6 +17,8 @@ import {
   trocarFotosPorSlide,
 } from "@/lib/server/marketing";
 import { editarFotosEmSegundoPlano, podeEditarFotoComIA } from "@/lib/server/marketing-edicao";
+import { ajustarVideoDoPost } from "@/lib/server/postagem-video";
+import { DURACAO_MAXIMA_S, textoDoTrecho, trechoDoVideo } from "@/lib/utils/postagem-video";
 import { afirmaQueFez, aplicarAjuste, respostaHonesta, resumoDasArtes, type AjusteArte, type FotoParaAssistente } from "@/lib/utils/marketing-agente";
 import { ROTULO_CONTEUDO, type DadosArte, type FormatoArte } from "@/lib/utils/postagem-arte";
 
@@ -74,6 +76,7 @@ Como trabalhar:
 - refazer_artes volta TODAS as artes ao padrão e apaga os ajustes feitos (no editor ou por você) — só quando o Marcos pedir pra recomeçar ou trocar os textos de todas.
 - Legenda: gancho → o que foi entregue (só fatos) → chamada "Chama no WhatsApp!" → 4 a 6 hashtags, sempre com #LegausKids #BrincadeiraLevadaASerio. Tom alegre, frases curtas, no máximo 1 ou 2 emojis. Use alterar_legenda com o texto pronto. Story não tem legenda.
 - Slides do carrossel com 1 foto cada ou 2 empilhadas: organizar_slides (a capa e o story ficam como estão).
+- Vídeos (desde 05/12): um item do post pode ser vídeo — aparece em "Fotos do post" como vídeo, e a arte com ele sai em vídeo, com título, selos e logo por cima o tempo todo (ver_artes mostra um quadro do vídeo com a marca). Enquadramento, título, selos e logo de arte em vídeo mudam com ajustar_arte, igual foto. Trecho que entra (até ${DURACAO_MAXIMA_S} s) e som: ajustar_video ("corta do segundo 5 ao 20", "tira o som", "volta o som"). Você não assiste ao vídeo nem ouve o som: não descreva o que acontece nele além do quadro. Vídeo não passa por editar_foto_ia. Depois de mudar um vídeo, o vídeo com a marca é montado de novo em 1 a 2 min — diga isso, sem dizer que já está pronto.
 - Você não aprova nem publica: quem aprova é o Marcos, no botão Aprovar da tela.
 - Honestidade acima de tudo: só diga que fez o que uma ferramenta de fato fez (está no resultado dela). Se nenhuma ferramenta faz o que ele pediu, ou se algo deu erro, diga claramente "não consegui" e por quê, e sugira o que dá pra fazer. Nunca responda "feito" sem ter feito.
 - Resposta final curta: o que você fez (ou sugere) em 1 a 3 frases, sem markdown.`;
@@ -175,6 +178,20 @@ const FERRAMENTAS: Anthropic.Tool[] = [
     input_schema: { type: "object", properties: { legenda: { type: "string" } }, required: ["legenda"] },
   },
   {
+    name: "ajustar_video",
+    description: `Trecho e som de um vídeo do post: inicio e fim em segundos (no máximo ${DURACAO_MAXIMA_S} s entre os dois; sem fim = até o fim do vídeo), semSom true tira o som do vídeo e false volta. A música escolhida no post, se houver, toca no lugar do som.`,
+    input_schema: {
+      type: "object",
+      properties: {
+        item: { type: "integer", description: "Número do vídeo em \"Fotos do post\" (o mesmo número das fotos)" },
+        inicio: { type: "number", description: "Segundo em que o trecho começa" },
+        fim: { type: "number", description: "Segundo em que o trecho termina" },
+        semSom: { type: "boolean" },
+      },
+      required: ["item"],
+    },
+  },
+  {
     name: "refazer_artes",
     description: "Refaz TODAS as artes no padrão com novos textos de título/selos. Apaga os ajustes feitos. Só se o Marcos pedir pra recomeçar.",
     input_schema: {
@@ -203,21 +220,32 @@ async function carregarEstado(postagemId: string) {
       status: true,
       legenda: true,
       textos: true,
-      imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true } },
+      imagens: {
+        orderBy: { ordem: "asc" },
+        select: { id: true, largura: true, altura: true, video: { select: { id: true, duracaoSeg: true, inicioSeg: true, fimSeg: true, semSom: true, temSom: true } } },
+      },
       artes: { orderBy: { ordem: "asc" }, select: { id: true, ordem: true, formato: true, dados: true } },
     },
   });
 }
 
 function fotosDo(estado: Estado): FotoParaAssistente[] {
-  return estado.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1 }));
+  return estado.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1, ...(i.video && { video: true }) }));
+}
+
+/** "vídeo de 1:12, entra 0:05 a 0:20 (15 s), com som" */
+function descricaoDoVideo(v: NonNullable<Estado["imagens"][number]["video"]>): string {
+  const total = v.duracaoSeg === null ? "?" : `${Math.floor(v.duracaoSeg / 60)}:${String(Math.round(v.duracaoSeg % 60)).padStart(2, "0")}`;
+  return `vídeo de ${total}, entra ${textoDoTrecho(trechoDoVideo(v))}, ${!v.temSom ? "sem som (o vídeo não tem)" : v.semSom ? "sem som" : "com som"}`;
 }
 
 function contexto(estado: Estado): string {
   const artes = estado.artes.map((a) => ({ ordem: a.ordem, formato: a.formato as FormatoArte, dados: a.dados as unknown as DadosArte }));
   return [
     `Post #${estado.numero} — ${ROTULO_CONTEUDO[estado.conteudo]}${estado.produto ? ` · ${estado.produto}` : ""}${estado.cliente ? ` · cliente: ${estado.cliente}` : ""}${estado.cidade ? ` · cidade: ${estado.cidade}` : ""} · status: ${estado.status}`,
-    `Fotos do post: ${fotosDo(estado).map((f, i) => `${i + 1} (${f.altura > f.largura * 1.05 ? "em pé" : "deitada"})`).join(", ")}`,
+    `Fotos do post: ${estado.imagens
+      .map((img, i) => `${i + 1} (${img.video ? descricaoDoVideo(img.video) : (img.altura ?? 1) > (img.largura ?? 1) * 1.05 ? "em pé" : "deitada"})`)
+      .join(", ")}`,
     `Artes (estado atual): ${JSON.stringify(resumoDasArtes(artes, fotosDo(estado)))}`,
     SO_STORY.includes(estado.conteudo) ? "Só story: sem legenda." : `Legenda atual:\n${estado.legenda || "(vazia)"}`,
   ].join("\n\n");
@@ -255,8 +283,29 @@ async function executar(
       feitos: r.mudancas.length ? [`Fotos enquadradas nos brinquedos em ${new Set(r.mudancas.map((m) => m.ordem)).size} arte(s)`] : undefined,
     };
   }
+  if (nome === "ajustar_video") {
+    const n = Number(entrada.item);
+    const img = e.imagens[n - 1];
+    if (!img?.video) return { conteudo: `O item ${n} não é vídeo (vídeos do post: ${e.imagens.flatMap((x, i) => (x.video ? [i + 1] : [])).join(", ") || "nenhum"}).`, mudou: false };
+    const numero = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+    const r = await ajustarVideoDoPost(img.video.id, {
+      ...(numero(entrada.inicio) !== undefined && { inicioSeg: numero(entrada.inicio) }),
+      ...(entrada.fim === null || numero(entrada.fim) !== undefined ? { fimSeg: numero(entrada.fim) ?? null } : {}),
+      ...(typeof entrada.semSom === "boolean" && { semSom: entrada.semSom }),
+    });
+    estado.atual = await carregarEstado(postagemId);
+    const som = typeof entrada.semSom === "boolean" ? (entrada.semSom ? ", sem som" : ", com o som do vídeo") : "";
+    return {
+      conteudo: `Vídeo ${n}: entra ${r.trecho}${som}. O vídeo com a marca está sendo montado de novo (1 a 2 min) — ainda NÃO está pronto.${r.voltouPraRevisao ? " O post voltou pra revisão." : ""}`,
+      mudou: true,
+      feitos: [`Vídeo ${n}: entra ${r.trecho}${som} (o vídeo com a marca fica pronto em 1 a 2 min)`],
+    };
+  }
   if (nome === "editar_foto_ia") {
     if (!(await podeEditarFotoComIA(usuarioId))) return { conteudo: "Só o Marcos (administrador) pode pedir edição de foto por IA.", mudou: false };
+    if (idsDasFotos(entrada.fotos).some((f) => e.imagens.find((i) => i.id === f.id)?.video)) {
+      return { conteudo: "Vídeo não passa por edição de IA (mudaria só o quadro, não o vídeo). Só fotos.", mudou: false };
+    }
     const fotos = idsDasFotos(entrada.fotos);
     const instrucao = String(entrada.instrucao ?? "").trim();
     if (!fotos.length) return { conteudo: `Nenhuma dessas fotos existe (o post tem ${e.imagens.length}).`, mudou: false };

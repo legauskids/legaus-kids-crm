@@ -24,7 +24,7 @@ export default async function EditorArtePage({ params }: { params: Promise<{ id:
       rotulo={rotulo}
       formato={arte.formato}
       dadosIniciais={arte.dados}
-      fotosPost={arte.postagem.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1 }))}
+      fotosPost={arte.postagem.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1, ...(i.videoId && { video: true }) }))}
       versao={arte.atualizadoEm.getTime()}
       aprovado={arte.postagem.status === "APROVADO"}
       anteriorId={artes[posicao - 1]?.id ?? null}

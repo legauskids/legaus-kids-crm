@@ -48,8 +48,8 @@ export async function esquecerFotoDaConversa(comandoId: string): Promise<void> {
 // gravado ficam no registro da mensagem por 30 min, como a foto, pra
 // encaminhar ou agendar depois ("manda esse áudio pro João amanhã às 9").
 
-/** Maior arquivo guardado (o Telegram não baixa mais de 20 MB pra bot). */
-const MAIOR_ARQUIVO = 16 * 1024 * 1024;
+/** Maior arquivo guardado (o Telegram não baixa mais de 20 MB pra bot — vídeo dos posts chega até esse tamanho). */
+const MAIOR_ARQUIVO = 20 * 1024 * 1024;
 
 export type TipoArquivo = "audio" | "imagem" | "video" | "pdf" | "documento";
 
@@ -98,4 +98,22 @@ export async function arquivosRecentesDaConversa(identificador: string, limite =
     }
     return arquivos;
   });
+}
+
+/** Só os vídeos desta conversa nos últimos 30 min (sem baixar as fotos e os outros arquivos), do mais recente pro mais antigo. */
+export async function videosRecentesDaConversa(identificador: string, limite = 10): Promise<(ArquivoSolto & { recebidoEm: Date; comandoId: string })[]> {
+  const linhas = await prisma.comandoAgente.findMany({
+    where: { identificador, criadoEm: { gte: new Date(Date.now() - JANELA_FOTO_MS) }, anexoArquivo: { not: null }, anexoArquivoMime: { startsWith: "video/" } },
+    orderBy: { criadoEm: "desc" },
+    take: limite,
+    select: { id: true, criadoEm: true, anexoArquivo: true, anexoArquivoMime: true, anexoArquivoNome: true },
+  });
+  return linhas.flatMap((l) =>
+    l.anexoArquivo ? [{ bytes: Buffer.from(l.anexoArquivo), mimetype: l.anexoArquivoMime ?? "video/mp4", nome: l.anexoArquivoNome ?? "video.mp4", recebidoEm: l.criadoEm, comandoId: l.id }] : [],
+  );
+}
+
+/** O arquivo foi usado (ex.: o vídeo virou post): sai da memória da conversa. */
+export async function esquecerArquivoDaConversa(comandoId: string): Promise<void> {
+  await prisma.comandoAgente.update({ where: { id: comandoId }, data: { anexoArquivo: null, anexoArquivoMime: null, anexoArquivoNome: null } });
 }

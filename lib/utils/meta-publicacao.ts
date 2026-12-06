@@ -58,6 +58,37 @@ export function nadaPendente(p: ReturnType<typeof partesPendentes>): boolean {
 /** Carrossel do Instagram e post de várias fotos: no máximo 10 imagens. */
 export const MAX_IMAGENS_CARROSSEL = 10;
 
+/** Uma arte na hora de publicar: video = sai como MP4 (vídeo do post ou story com música). */
+export type ArteParaPublicar = { id: string; formato: "FEED" | "STORY"; video: boolean };
+
+/**
+ * O que vai pro feed e pro story (vídeos nos posts, 2026-12-05). Feed com um
+ * vídeo só = Reels. Post com legenda sem arte de feed, só com o vídeo em pé:
+ * esse vídeo é o Reels do feed e também o story.
+ */
+export function itensDaPublicacao(artes: ArteParaPublicar[], temLegenda: boolean) {
+  const stories = artes.filter((a) => a.formato === "STORY");
+  let feed = artes.filter((a) => a.formato === "FEED");
+  if (!feed.length && temLegenda && stories.length === 1 && stories[0].video) feed = [stories[0]];
+  const reels = feed.length === 1 && feed[0].video;
+  return { feed, stories, reels };
+}
+
+/**
+ * Na Página do Facebook um post não leva fotos e vídeo juntos (decisão de
+ * 2026-12-05): feed só de vídeo vai como vídeo (o primeiro); misturado, vão
+ * só as fotos, com aviso.
+ */
+export function feedDoFacebook(feed: ArteParaPublicar[]): { fotos: ArteParaPublicar[]; video: ArteParaPublicar | null; aviso: string | null } {
+  const fotos = feed.filter((a) => !a.video);
+  const videos = feed.filter((a) => a.video);
+  if (!videos.length) return { fotos, video: null, aviso: null };
+  if (!fotos.length) {
+    return { fotos: [], video: videos[0], aviso: videos.length > 1 ? "na Página foi só o primeiro vídeo (ela não aceita vários vídeos num post)" : null };
+  }
+  return { fotos, video: null, aviso: "na Página foram só as fotos (ela não aceita fotos e vídeo no mesmo post)" };
+}
+
 /** Mensagem de erro da Meta mais legível pro Marcos. */
 export function erroMetaLegivel(e: { message?: string; code?: number; error_subcode?: number; error_user_msg?: string } | null | undefined, padrao: string): string {
   if (!e) return padrao;

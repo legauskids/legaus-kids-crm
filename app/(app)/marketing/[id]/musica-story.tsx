@@ -12,7 +12,8 @@ import type { StatusPostagem } from "@prisma/client";
 
 // Música do story que o CRM publica sozinho (pedido de 2026-10-29): com
 // música, o story sai como vídeo de até 15 s (a arte parada + o trecho).
-// Biblioteca em /marketing/musicas.
+// Desde 2026-12-05 vale também pros vídeos do post (a música toca no lugar
+// do som do vídeo). Biblioteca em /marketing/musicas.
 
 export type MusicaOpcaoVM = { id: string; titulo: string; artista: string | null };
 export type PreviaVideoVM = { arteId: string; url: string; poster: string };
@@ -55,7 +56,7 @@ export function MusicaDoStory({
     <section className="space-y-3 rounded-xl border bg-card p-4">
       <h2 className="flex items-center gap-2 text-sm font-semibold">
         <Music2 className="size-4 text-primary" />
-        Música no story publicado pelo CRM
+        Música no story e nos vídeos publicados pelo CRM
       </h2>
       {musicas.length === 0 ? (
         <p className="text-sm text-muted-foreground">
@@ -102,8 +103,9 @@ export function MusicaDoStory({
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        Com música, o story sai como vídeo de 15 s. Só use música livre de direitos (música famosa pode ser silenciada pelo Instagram). Pra usar uma música do
-        próprio Instagram, poste pelo celular (abaixo).
+        Com música, o story de foto sai como vídeo de 15 s, e os vídeos do post saem com a música no lugar do som deles (repetindo o trecho, se o vídeo for mais
+        longo). Só use música livre de direitos (música famosa pode ser silenciada pelo Instagram). Pra usar uma música do próprio Instagram, poste pelo celular
+        (abaixo).
       </p>
     </section>
   );

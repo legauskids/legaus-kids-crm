@@ -5,8 +5,9 @@ import { requireModulo } from "@/lib/auth/guards";
 import { buscarPostagem, SO_STORY, textosDaPostagem } from "@/lib/server/marketing";
 import { historicoDoAssistente } from "@/lib/server/marketing-agente";
 import { resumoDaConexao } from "@/lib/server/meta";
-import { urlPublicaDoVideo } from "@/lib/server/meta-publicacao";
 import { opcoesDeMusica } from "@/lib/server/musicas-story";
+import { artesEmVideo, videosDoPost } from "@/lib/server/postagem-video";
+import { textoDoTrecho, trechoDoVideo } from "@/lib/utils/postagem-video";
 import { PERMISSAO_FACEBOOK, type PublicacaoMeta } from "@/lib/utils/meta-publicacao";
 import { Badge } from "@/components/ui/badge";
 import { ROTULO_CONTEUDO } from "@/lib/utils/postagem-arte";
@@ -29,17 +30,27 @@ function versaoDoPost(p: { legenda: string | null; status: string; textos: unkno
 export default async function PostPage({ params }: { params: Promise<{ id: string }> }) {
   await requireModulo("marketing");
   const { id } = await params;
-  const [p, historico, conexao, musicas] = await Promise.all([buscarPostagem(id), historicoDoAssistente(id), resumoDaConexao(), opcoesDeMusica()]);
+  const [p, historico, conexao, musicas, emVideo, videos] = await Promise.all([
+    buscarPostagem(id),
+    historicoDoAssistente(id),
+    resumoDaConexao(),
+    opcoesDeMusica(),
+    artesEmVideo(id),
+    videosDoPost(id),
+  ]);
   if (!p) notFound();
-  // Prévia do story com a música: o mesmo link assinado que a Meta usa, só que relativo (mesmo site).
-  const previasVideo = p.musicaId
-    ? p.artes
-        .filter((a) => a.formato === "STORY")
-        .map((a) => {
-          const url = new URL(urlPublicaDoVideo(a.id, p.musicaId));
-          return { arteId: a.id, url: `${url.pathname}${url.search}`, poster: `/api/imagem/postagem-arte/${a.id}?v=${a.atualizadoEm.getTime()}` };
-        })
-    : [];
+  // MP4 de cada arte em vídeo (vídeo do post ou story com música) — quem está logado abre sem link assinado;
+  // a chave no link faz o navegador pegar o vídeo novo quando ele muda.
+  const videoDaArte = new Map(
+    emVideo.map((a) => [
+      a.arteId,
+      { url: `/api/imagem/arte-video/${a.arteId}?m=${encodeURIComponent(a.chave)}`, doPost: Boolean(a.videoId), pronto: a.pronto, montando: a.montando, erro: a.erro },
+    ]),
+  );
+  // Prévia do story de foto com a música (os vídeos do post já aparecem nas artes).
+  const previasVideo = p.artes
+    .filter((a) => videoDaArte.has(a.id) && !videoDaArte.get(a.id)?.doPost)
+    .map((a) => ({ arteId: a.id, url: videoDaArte.get(a.id)?.url ?? "", poster: `/api/imagem/postagem-arte/${a.id}?v=${a.atualizadoEm.getTime()}` }));
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
@@ -74,7 +85,19 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           legenda: p.legenda ?? "",
           temLegenda: !SO_STORY.includes(p.conteudo),
           textos: textosDaPostagem(p),
-          artes: p.artes.map((a) => ({ id: a.id, ordem: a.ordem, formato: a.formato, versao: a.atualizadoEm.getTime() })),
+          artes: p.artes.map((a) => ({ id: a.id, ordem: a.ordem, formato: a.formato, versao: a.atualizadoEm.getTime(), video: videoDaArte.get(a.id) ?? null })),
+          videos: videos.map((v, i) => ({
+            id: v.id,
+            n: i + 1,
+            nome: v.nome,
+            imagemId: v.imagemId,
+            duracaoSeg: v.duracaoSeg,
+            inicioSeg: v.inicioSeg,
+            fimSeg: v.fimSeg,
+            semSom: v.semSom,
+            temSom: v.temSom,
+            trecho: textoDoTrecho(trechoDoVideo(v)),
+          })),
           musicaId: p.musicaId,
           musicas,
           previasVideo,

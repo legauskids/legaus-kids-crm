@@ -146,12 +146,25 @@ function noLogo(e: ElementoLogo, logo: string): No {
   return no("img", e.id, { src: logo, width: e.larg, height: altura, style: { position: "absolute", left: Math.round(e.cx - e.larg / 2), top: Math.round(e.base - altura) } });
 }
 
-/** Desenha a arte e devolve o JPEG final (a API do Instagram só aceita JPEG). */
-export async function renderizarArte(dados: DadosArte, fotos: Map<string, Buffer>): Promise<Buffer> {
+/**
+ * Fundo da arte com um buraco de cantos arredondados na caixa do vídeo
+ * (vídeos nos posts, 2026-12-05): o vídeo passa por baixo e aparece ali.
+ */
+function fundoComBuraco(w: number, h: number, [x0, y0, x1, y1]: FotoArte["box"]): No {
+  const r = RAIO_FOTO;
+  const buraco = `M${x0 + r} ${y0}H${x1 - r}A${r} ${r} 0 0 1 ${x1} ${y0 + r}V${y1 - r}A${r} ${r} 0 0 1 ${x1 - r} ${y1}H${x0 + r}A${r} ${r} 0 0 1 ${x0} ${y1 - r}V${y0 + r}A${r} ${r} 0 0 1 ${x0 + r} ${y0}Z`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path fill="${CORES_MARCA.teal}" fill-rule="evenodd" d="M0 0H${w}V${h}H0Z${buraco}"/></svg>`;
+  return no("img", "fundo", { src: dataUri(Buffer.from(svg), "image/svg+xml"), width: w, height: h, style: { position: "absolute", left: 0, top: 0 } });
+}
+
+/** PNG da arte. `buraco`: a foto que vira vídeo fica transparente (o resto da arte por cima dela). */
+async function desenhar(dados: DadosArte, fotos: Map<string, Buffer>, buraco?: string): Promise<Buffer> {
   const r = carregarRecursos();
   const logo = dataUri(r.logo, "image/png");
+  const vazada = buraco ? dados.fotos.find((f) => f.imagemId === buraco) : undefined;
   const nosFotos = await Promise.all(
     dados.fotos.map(async (f, i) => {
+      if (f === vazada) return null;
       const foto = fotos.get(f.imagemId);
       const [x0, y0, x1, y1] = f.box;
       const estilo = { position: "absolute", left: x0, top: y0, width: x1 - x0, height: y1 - y0, borderRadius: RAIO_FOTO };
@@ -164,8 +177,8 @@ export async function renderizarArte(dados: DadosArte, fotos: Map<string, Buffer
 
   const resposta = new ImageResponse(
     no("div", null as unknown as string, {
-      style: { width: dados.w, height: dados.h, display: "flex", position: "relative", background: CORES_MARCA.teal },
-      children: [...nosFotos, ...nosElementos],
+      style: { width: dados.w, height: dados.h, display: "flex", position: "relative", ...(vazada ? {} : { background: CORES_MARCA.teal }) },
+      children: [...(vazada ? [fundoComBuraco(dados.w, dados.h, vazada.box)] : []), ...nosFotos.filter((x): x is No => x !== null), ...nosElementos],
     }) as unknown as ConstructorParameters<typeof ImageResponse>[0],
     {
       width: dados.w,
@@ -176,6 +189,19 @@ export async function renderizarArte(dados: DadosArte, fotos: Map<string, Buffer
       ],
     },
   );
-  const png = Buffer.from(await resposta.arrayBuffer());
-  return sharp(png).jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer();
+  return Buffer.from(await resposta.arrayBuffer());
+}
+
+/** Desenha a arte e devolve o JPEG final (a API do Instagram só aceita JPEG). */
+export async function renderizarArte(dados: DadosArte, fotos: Map<string, Buffer>): Promise<Buffer> {
+  return sharp(await desenhar(dados, fotos)).jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer();
+}
+
+/**
+ * A marca que vai por cima do vídeo (2026-12-05): a arte em PNG transparente
+ * na caixa da foto `imagemId` — o título, os selos e a logo são os mesmos
+ * da arte parada.
+ */
+export function renderizarSobreposicao(dados: DadosArte, imagemId: string, fotos: Map<string, Buffer> = new Map()): Promise<Buffer> {
+  return desenhar(dados, fotos, imagemId);
 }

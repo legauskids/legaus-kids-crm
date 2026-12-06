@@ -84,6 +84,8 @@ async function main() {
   } finally {
     if (postId) await prisma.postagem.delete({ where: { id: postId } });
     await prisma.comandoAgente.deleteMany({ where: { externalId: { in: updates.map((u) => `tg:${u.update_id}`) } } });
+    // O post de teste gastou um número da sequência: volta ao último post de verdade (como teste-agente-tela).
+    await prisma.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"Postagem"', 'numero'), COALESCE((SELECT MAX(numero) FROM "Postagem"), 1), (SELECT COUNT(*) > 0 FROM "Postagem"))`);
   }
   console.log(falhas ? `\n${falhas} FALHA(S)` : "\nTudo certo.");
   process.exitCode = falhas ? 1 : 0;

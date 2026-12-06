@@ -13,14 +13,18 @@ import type { StatusPostagem } from "@prisma/client";
 // música, e depois de postado o story não muda. Então o story vai pro
 // Instagram do celular pelo compartilhar do aparelho; a música é escolhida lá
 // e, de volta aqui, "Já postei" registra pra o CRM não publicar o story de novo.
+// Story com vídeo do post (2026-12-05): vai o MP4 com a marca.
 
-type StoryVM = { id: string; versao: number };
+/** video: link do MP4 pronto (story com vídeo do post); null = a imagem da arte. */
+type StoryVM = { id: string; versao: number; video: string | null };
 
 const APROVADOS: StatusPostagem[] = ["APROVADO", "AGENDADO", "ERRO"];
 
 function urlStory(s: StoryVM) {
-  return `/api/imagem/postagem-arte/${s.id}?v=${s.versao}`;
+  return s.video ?? `/api/imagem/postagem-arte/${s.id}?v=${s.versao}`;
 }
+
+const extensao = (s: StoryVM) => (s.video ? "mp4" : "jpg");
 
 /** Celular/tablet com o compartilhar do aparelho (no computador, baixa a imagem). */
 function podeCompartilhar(arquivo: File): boolean {
@@ -72,7 +76,8 @@ export function StoryPeloCelular({
       lista.map(async (url, i) => {
         const r = await fetch(url);
         if (!r.ok) throw new Error(String(r.status));
-        return new File([await r.blob()], `legaus-story-${numero}${lista.length > 1 ? `-${i + 1}` : ""}.jpg`, { type: "image/jpeg" });
+        const video = (r.headers.get("content-type") ?? "").startsWith("video/");
+        return new File([await r.blob()], `legaus-story-${numero}${lista.length > 1 ? `-${i + 1}` : ""}.${video ? "mp4" : "jpg"}`, { type: video ? "video/mp4" : "image/jpeg" });
       }),
     )
       .then((arquivosProntos) => ativo && setArquivos(arquivosProntos))
@@ -88,13 +93,13 @@ export function StoryPeloCelular({
     const arquivo = arquivos?.[i];
     if (!arquivo) {
       // Não deu pra preparar a imagem antes: pelo menos baixa.
-      baixarLink(`${urlStory(stories[i])}&baixar=1`, `legaus-story-${numero}.jpg`);
+      baixarLink(`${urlStory(stories[i])}&baixar=1`, `legaus-story-${numero}.${extensao(stories[i])}`);
       setCompartilhou(true);
       return;
     }
     if (!podeCompartilhar(arquivo)) {
       baixar(arquivo);
-      toast.success("Imagem baixada. No celular, esse botão abre direto o Instagram.");
+      toast.success(`${stories[i].video ? "Vídeo baixado" : "Imagem baixada"}. No celular, esse botão abre direto o Instagram.`);
       setCompartilhou(true);
       return;
     }
@@ -103,7 +108,7 @@ export function StoryPeloCelular({
       setCompartilhou(true);
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
-      toast.error("O celular não abriu o compartilhar — baixe a imagem e poste pelo Instagram.");
+      toast.error("O celular não abriu o compartilhar — baixei o arquivo; poste pelo Instagram.");
       baixar(arquivo);
     }
   }
@@ -159,7 +164,7 @@ export function StoryPeloCelular({
             Já postei
           </Button>
         </div>
-        {falhou && <p className="text-xs text-destructive">Não consegui preparar a imagem pro compartilhar — o botão baixa a imagem (ou recarregue a página).</p>}
+        {falhou && <p className="text-xs text-destructive">Não consegui preparar o story pro compartilhar — o botão baixa o arquivo (ou recarregue a página).</p>}
         {status === "AGENDADO" && <p className="text-xs text-muted-foreground">Está agendado: ao marcar Já postei, o CRM não publica mais o story no horário.</p>}
       </div>
     );

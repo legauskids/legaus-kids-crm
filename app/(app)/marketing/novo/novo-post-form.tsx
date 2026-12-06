@@ -2,19 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ClipboardPaste, ImagePlus, Loader2, X } from "lucide-react";
+import { Clapperboard, ClipboardPaste, ImagePlus, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { concluirPostagemAction, criarPostagemAction, enviarFotoAction } from "@/app/(app)/marketing/actions";
 import { ROTULO_CONTEUDO, type ConteudoPostagem } from "@/lib/utils/postagem-arte";
+import { DURACAO_MAXIMA_S, TAMANHO_PARTE_VIDEO, ehVideo, problemaDoVideo } from "@/lib/utils/postagem-video";
 
 type NegocioVM = { id: string; titulo: string; cliente: string | null; cidade: string | null };
 
 const CONTEUDOS = Object.keys(ROTULO_CONTEUDO) as ConteudoPostagem[];
 const SAIDA: Record<ConteudoPostagem, string> = {
-  ENTREGA: "Carrossel 4:5 (capa + slides com 1 ou 2 fotos) e 1 story",
+  ENTREGA: "Carrossel 4:5 (capa + slides com 1 ou 2 fotos; vídeo vai sozinho no slide) e 1 story — um vídeo só, sem foto, vira Reels + story",
   INSTALACAO: "Só story",
   TBT: "Só story",
   PRODUTO: "Feed 4:5 e story, com o preço no selo",
@@ -22,7 +23,40 @@ const SAIDA: Record<ConteudoPostagem, string> = {
 };
 /** Capa + 9 slides de 2 fotos = o máximo de um carrossel. */
 const MAX_FOTOS = 19;
+const MAX_VIDEOS = 10;
 const LIMITE_ENVIO = 4 * 1024 * 1024;
+
+const ehArquivoDeVideo = (f: File) => ehVideo(f.type, f.name);
+
+/**
+ * Vídeo (pedido de 2026-12-05): vai em partes de 3 MB (o limite de envio da
+ * Vercel é ~4,5 MB) e, no fim, o servidor lê o vídeo e tira o quadro das artes.
+ */
+async function enviarVideo(postId: string, arquivo: File, ordem: number, progresso: (pct: number) => void): Promise<string | null> {
+  const problema = problemaDoVideo(arquivo.size);
+  if (problema) return `o vídeo ${problema}`;
+  const base = "/api/marketing/videos";
+  const abrir = await fetch(
+    `${base}?${new URLSearchParams({ post: postId, nome: arquivo.name || "video.mp4", mime: arquivo.type || "video/mp4", tamanho: String(arquivo.size), ordem: String(ordem) })}`,
+    { method: "POST" },
+  ).catch(() => null);
+  const aberto = (await abrir?.json().catch(() => null)) as { id?: string; partes?: number; error?: string } | null;
+  if (!abrir?.ok || !aberto?.id) return aberto?.error ?? "não consegui começar o envio";
+  const partes = aberto.partes ?? 1;
+  for (let i = 0; i < partes; i++) {
+    const corpo = arquivo.slice(i * TAMANHO_PARTE_VIDEO, (i + 1) * TAMANHO_PARTE_VIDEO);
+    let r: Response | null = null;
+    // Rede de celular cai: cada parte tenta 3 vezes.
+    for (let tentativa = 0; tentativa < 3 && !r?.ok; tentativa++) {
+      r = await fetch(`${base}?video=${aberto.id}&indice=${i}`, { method: "PUT", body: corpo }).catch(() => null);
+    }
+    if (!r?.ok) return ((await r?.json().catch(() => null)) as { error?: string } | null)?.error ?? "a internet caiu no meio do envio";
+    progresso(Math.round(((i + 1) / partes) * 100));
+  }
+  const ler = await fetch(`${base}?ler=${aberto.id}`, { method: "POST" }).catch(() => null);
+  if (!ler?.ok) return ((await ler?.json().catch(() => null)) as { error?: string } | null)?.error ?? "não consegui ler o vídeo";
+  return null;
+}
 
 /** Reduz no próprio aparelho pra 2160 px (JPEG) antes de mandar — foto de celular passa do limite de envio. */
 async function reduzir(arquivo: File): Promise<Blob> {
@@ -71,11 +105,16 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
 
   const adicionar = useCallback((lista: FileList | File[] | null) => {
     if (!lista) return;
-    const imagens = Array.from(lista).filter((f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
-    if (imagens.length === 0) return;
+    const midias = Array.from(lista).filter((f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name) || ehArquivoDeVideo(f));
+    if (midias.length === 0) return;
     setFotos((atuais) => {
-      const novas = [...atuais, ...imagens];
-      if (novas.length > MAX_FOTOS) setErro(`No máximo ${MAX_FOTOS} fotos por post — fiquei com as primeiras.`);
+      let novas = [...atuais, ...midias];
+      if (novas.filter(ehArquivoDeVideo).length > MAX_VIDEOS) {
+        setErro(`No máximo ${MAX_VIDEOS} vídeos por post — fiquei com os primeiros.`);
+        let videos = 0;
+        novas = novas.filter((f) => !ehArquivoDeVideo(f) || ++videos <= MAX_VIDEOS);
+      }
+      if (novas.length > MAX_FOTOS) setErro(`No máximo ${MAX_FOTOS} fotos e vídeos por post — fiquei com os primeiros.`);
       return novas.slice(0, MAX_FOTOS);
     });
   }, []);
@@ -118,7 +157,7 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
 
   async function criar() {
     setErro(null);
-    if (fotos.length === 0) return setErro("Escolha as fotos da obra.");
+    if (fotos.length === 0) return setErro("Escolha as fotos ou os vídeos da obra.");
     setProgresso("Criando o post...");
     const r = await criarPostagemAction({ conteudo, produto, cliente, cidade, negocioId, preco, argumentos, contexto, local, fotosPorSlide });
     if (!r.ok) {
@@ -126,6 +165,15 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
       return setErro(r.error);
     }
     for (let i = 0; i < fotos.length; i++) {
+      if (ehArquivoDeVideo(fotos[i])) {
+        setProgresso(`Enviando vídeo (${i + 1} de ${fotos.length})...`);
+        const problema = await enviarVideo(r.id, fotos[i], i, (pct) => setProgresso(pct < 100 ? `Enviando vídeo (${i + 1} de ${fotos.length}): ${pct}%` : `Lendo o vídeo (${i + 1} de ${fotos.length})...`));
+        if (problema) {
+          setProgresso(null);
+          return setErro(`Item ${i + 1}: ${problema}.`);
+        }
+        continue;
+      }
       setProgresso(`Enviando foto ${i + 1} de ${fotos.length}...`);
       const reduzida = await reduzir(fotos[i]);
       if (reduzida.size > LIMITE_ENVIO) {
@@ -134,6 +182,7 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
       }
       const fd = new FormData();
       fd.append("foto", reduzida, `foto-${i + 1}.jpg`);
+      fd.append("ordem", String(i));
       const envio = await enviarFotoAction(r.id, fd);
       if (!envio.ok) {
         setProgresso(null);
@@ -256,7 +305,7 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
         }}
       >
         <div className="flex items-center justify-between gap-2">
-          <Label>Fotos ({fotos.length})</Label>
+          <Label>Fotos e vídeos ({fotos.length})</Label>
           {fotos.length < MAX_FOTOS && !ocupado && (
             <Button type="button" variant="outline" size="sm" onClick={colarDaAreaDeTransferencia}>
               <ClipboardPaste className="size-4" />
@@ -264,13 +313,20 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
             </Button>
           )}
         </div>
-        <input ref={entrada} type="file" accept="image/*" multiple className="hidden" onChange={(e) => adicionar(e.target.files)} />
+        <input ref={entrada} type="file" accept="image/*,video/*" multiple className="hidden" onChange={(e) => adicionar(e.target.files)} />
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
           {previas.map((url, i) => (
             <div key={url} className="relative aspect-square overflow-hidden rounded-lg border bg-muted">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt={`Foto ${i + 1}`} className="size-full object-cover" />
-              <span className="absolute top-1 left-1 rounded bg-black/60 px-1.5 text-xs text-white">{i + 1}</span>
+              {ehArquivoDeVideo(fotos[i]) ? (
+                <video src={url} muted playsInline preload="metadata" className="size-full object-cover" />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={url} alt={`Foto ${i + 1}`} className="size-full object-cover" />
+              )}
+              <span className="absolute top-1 left-1 flex items-center gap-1 rounded bg-black/60 px-1.5 text-xs text-white">
+                {ehArquivoDeVideo(fotos[i]) && <Clapperboard className="size-3" />}
+                {i + 1}
+              </span>
               {!ocupado && (
                 <button
                   type="button"
@@ -295,8 +351,9 @@ export function NovoPostForm({ negocios }: { negocios: NegocioVM[] }) {
           )}
         </div>
         <p className="text-xs text-muted-foreground">
-          Escolha da galeria, cole (Ctrl+V ou o botão Colar) ou arraste as fotos pra cá. A primeira foto em pé vira a capa e o story; as deitadas vão de 2 em 2
-          nos slides.
+          Escolha da galeria, cole (Ctrl+V ou o botão Colar) ou arraste as fotos e os vídeos pra cá. A primeira foto em pé vira a capa; as deitadas vão de 2 em 2
+          nos slides. Vídeo (até 300 MB) vai sozinho no slide, com a marca por cima, e o primeiro vídeo é o story; entra até {DURACAO_MAXIMA_S} s de cada um
+          (o trecho você escolhe depois, na tela do post).
         </p>
       </div>
 

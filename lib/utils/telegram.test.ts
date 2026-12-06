@@ -34,6 +34,15 @@ describe("lerUpdate", () => {
     expect(lerUpdate({ update_id: 8, message: { message_id: 8, from: de, chat, text: "oi" } })?.grupoMidia).toBeNull();
   });
 
+  it("vídeo (05/12): como vídeo, como arquivo e a bolinha; em álbum traz o id do grupo", () => {
+    const chat = { id: 1, type: "private" };
+    const video = lerUpdate({ update_id: 9, message: { message_id: 9, from: de, chat, video: { file_id: "v", file_size: 9_000_000 }, caption: "faz o post", media_group_id: "77" } });
+    expect(video).toMatchObject({ tipo: "video", texto: "faz o post", grupoMidia: "77", arquivo: { fileId: "v", mime: "video/mp4", tamanho: 9_000_000 } });
+    const comoArquivo = lerUpdate({ update_id: 10, message: { message_id: 10, from: de, chat, document: { file_id: "d", mime_type: "video/quicktime", file_name: "IMG_1.MOV" } } });
+    expect(comoArquivo).toMatchObject({ tipo: "video", arquivo: { fileId: "d", mime: "video/quicktime", nome: "IMG_1.MOV" } });
+    expect(lerUpdate({ update_id: 11, message: { message_id: 11, from: de, chat, video_note: { file_id: "b" } } })).toMatchObject({ tipo: "video", arquivo: { fileId: "b" } });
+  });
+
   it("mensagem de grupo não é conversa privada", () => {
     const u = lerUpdate({ update_id: 4, message: { message_id: 4, from: de, chat: { id: -100, type: "group" }, text: "oi" } });
     expect(u?.chatPrivado).toBe(false);

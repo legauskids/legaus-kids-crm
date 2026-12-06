@@ -55,7 +55,8 @@ export type AjusteArte = {
 
 const selosDe = (d: DadosArte) => d.elementos.filter((e): e is ElementoSelo => e.tipo === "selo");
 
-export type FotoParaAssistente = { id: string; largura: number; altura: number };
+/** video: quadro de um vídeo do post (2026-12-05) — a arte com ele sai em vídeo. */
+export type FotoParaAssistente = { id: string; largura: number; altura: number; video?: boolean };
 
 type Resultado = { ok: true; dados: DadosArte; feito: string } | { ok: false; erro: string };
 
@@ -209,7 +210,9 @@ export function resumoDasArtes(artes: { ordem: number; formato: FormatoArte; dad
   const numeroDaFoto = (id: string) => fotosPost.findIndex((f) => f.id === id) + 1;
   let slide = 0;
   return artes.map((a) => {
-    const tipo = a.formato === "STORY" ? "story (1080×1920)" : slide++ === 0 ? "capa do carrossel (1080×1350)" : `slide ${slide} do carrossel (1080×1350)`;
+    const base = a.formato === "STORY" ? "story (1080×1920)" : slide++ === 0 ? "capa do carrossel (1080×1350)" : `slide ${slide} do carrossel (1080×1350)`;
+    const emVideo = a.dados.fotos.some((f) => fotosPost.find((p) => p.id === f.imagemId)?.video);
+    const tipo = emVideo ? `${base}, sai em VÍDEO (a imagem é um quadro dele)` : base;
     const titulo = a.dados.elementos.find((e): e is ElementoTitulo => e.tipo === "titulo");
     const logo = a.dados.elementos.find((e): e is ElementoLogo => e.tipo === "logo");
     return {

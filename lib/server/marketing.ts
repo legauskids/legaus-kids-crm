@@ -15,6 +15,7 @@ import {
   textosPadrao,
   type AlvoFoto,
   type DadosArte,
+  type FotoDoPost,
   type FotosPorSlide,
   type TextosPostagem,
 } from "@/lib/utils/postagem-arte";
@@ -54,6 +55,11 @@ export type DadosNovaPostagem = {
 function limpo(texto: string | null | undefined): string | null {
   const t = texto?.trim();
   return t ? t : null;
+}
+
+/** Foto do post pra montar as artes; o quadro de um vídeo vai marcado (vídeos, 2026-12-05). */
+function fotoDoPost(i: { id: string; largura: number | null; altura: number | null; videoId: string | null }): FotoDoPost {
+  return { id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1, ...(i.videoId && { video: true }) };
 }
 
 export async function criarPostagem(d: DadosNovaPostagem) {
@@ -129,13 +135,13 @@ export function textosDaPostagem(p: { textos: Prisma.JsonValue; conteudo: Conteu
 export async function montarArtesDaPostagem(postagemId: string) {
   const p = await prisma.postagem.findUniqueOrThrow({
     where: { id: postagemId },
-    select: { conteudo: true, produto: true, textos: true, status: true, imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true } } },
+    select: { conteudo: true, produto: true, textos: true, status: true, imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true, videoId: true } } },
   });
-  if (p.imagens.length === 0) throw new Error("Mande pelo menos uma foto.");
+  if (p.imagens.length === 0) throw new Error("Mande pelo menos uma foto ou vídeo.");
   const textos = textosDa(p);
   const montadas = montarArtes({
     conteudo: p.conteudo,
-    fotos: p.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1 })),
+    fotos: p.imagens.map(fotoDoPost),
     titulo: textos.titulo,
     selos: selosComLocal(textos.selos, textos.local),
     argumentos: textos.argumentos,
@@ -228,6 +234,7 @@ export async function gerarLegendaDaPostagem(postagemId: string): Promise<string
       contexto: true,
       textos: true,
       imagens: { orderBy: { ordem: "asc" }, take: 4, select: { imagemTratada: true, imagemOriginal: true } },
+      _count: { select: { videos: true } },
     },
   });
   if (SO_STORY.includes(p.conteudo)) return null;
@@ -241,6 +248,8 @@ export async function gerarLegendaDaPostagem(postagemId: string): Promise<string
     textos.preco && `Preço: ${textos.preco}`,
     textos.argumentos?.length && `Argumentos dos slides: ${textos.argumentos.join("; ")}`,
     p.contexto && `Observações de quem enviou: ${p.contexto}`,
+    // Vídeos (2026-12-05): a IA vê só um quadro de cada vídeo — não sabe o que acontece nem o que se ouve nele.
+    p._count.videos > 0 && `O post tem ${p._count.videos === 1 ? "um vídeo" : `${p._count.videos} vídeos`} (entre as imagens acima, um quadro de cada). Não descreva o que acontece no vídeo nem o som além do que o quadro mostra.`,
   ].filter(Boolean);
 
   const fotos = await Promise.all(
@@ -298,7 +307,7 @@ export async function trocarFotosPorSlide(postagemId: string, porSlide: FotosPor
       produto: true,
       status: true,
       textos: true,
-      imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true } },
+      imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true, videoId: true } },
       artes: { orderBy: { ordem: "asc" }, select: { id: true, formato: true, dados: true } },
     },
   });
@@ -307,11 +316,7 @@ export async function trocarFotosPorSlide(postagemId: string, porSlide: FotosPor
   const story = p.artes.find((a) => a.formato === "STORY");
   if (!capa) throw new Error("O post está sem capa — refaça as artes.");
   const capaId = (capa.dados as unknown as DadosArte).fotos[0]?.imagemId ?? "";
-  const { slides: slidesNovos, foraDoCarrossel } = slidesDasFotos(
-    p.imagens.map((i) => ({ id: i.id, largura: i.largura ?? 1, altura: i.altura ?? 1 })),
-    capaId,
-    porSlide,
-  );
+  const { slides: slidesNovos, foraDoCarrossel } = slidesDasFotos(p.imagens.map(fotoDoPost), capaId, porSlide);
   const textos = { ...textosDa(p), fotosPorSlide: porSlide };
   const dims = dimensoesDas(p.imagens);
   const alvos = await alvosDasFotos(fotosUsadas(slidesNovos), alvosGuardados(p.artes));
@@ -380,7 +385,7 @@ export function buscarPostagem(id: string) {
       musicaId: true,
       criadoPor: { select: { nome: true } },
       negocio: { select: { id: true, titulo: true } },
-      imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true } },
+      imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true, videoId: true } },
       artes: { orderBy: { ordem: "asc" }, select: { id: true, ordem: true, formato: true, atualizadoEm: true } },
     },
   });
@@ -409,7 +414,7 @@ export async function buscarArteParaEditor(arteId: string) {
           numero: true,
           conteudo: true,
           status: true,
-          imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true } },
+          imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true, videoId: true } },
           artes: { orderBy: { ordem: "asc" }, select: { id: true, ordem: true, formato: true } },
         },
       },
@@ -427,9 +432,16 @@ export async function buscarArteParaEditor(arteId: string) {
 export async function salvarDadosArte(arteId: string, enviada: Partial<DadosArte>, alvosDoServidor?: Map<string, AlvoFoto | null>) {
   const arte = await prisma.postagemArte.findUniqueOrThrow({
     where: { id: arteId },
-    select: { dados: true, postagemId: true, postagem: { select: { status: true, imagens: { select: { id: true } } } } },
+    select: { dados: true, postagemId: true, postagem: { select: { status: true, imagens: { select: { id: true, videoId: true } } } } },
   });
-  const dados = sanitizarDadosArte(arte.dados as unknown as DadosArte, enviada, arte.postagem.imagens.map((i) => i.id), alvosDoServidor);
+  const imagens = arte.postagem.imagens;
+  const dados = sanitizarDadosArte(
+    arte.dados as unknown as DadosArte,
+    enviada,
+    imagens.map((i) => i.id),
+    alvosDoServidor,
+    imagens.filter((i) => i.videoId).map((i) => i.id),
+  );
   const voltaPraRevisao = arte.postagem.status === "APROVADO" || arte.postagem.status === "AGENDADO";
   await prisma.$transaction([
     prisma.postagemArte.update({ where: { id: arteId }, data: { dados: dados as unknown as Prisma.InputJsonValue, imagem: null, renderizadaEm: null } }),
@@ -562,8 +574,9 @@ async function redesenharArtesDasFotos(postagemId: string, imagemIds: string[]):
  * guardada (restaurarFotosOriginais). Leva ~1 min por foto, em paralelo.
  */
 export async function editarFotosComIA(input: { postagemId: string; imagemIds: string[]; instrucao: string }): Promise<{ editadas: number[]; falhas: string[]; artes: string[] }> {
+  // Quadro de vídeo não passa por edição de IA: mudaria só o quadro, não o vídeo.
   const fotos = await prisma.postagemImagem.findMany({
-    where: { postagemId: input.postagemId, id: { in: input.imagemIds } },
+    where: { postagemId: input.postagemId, id: { in: input.imagemIds }, videoId: null },
     select: { id: true, imagemTratada: true, imagemOriginal: true },
   });
   const todas = await prisma.postagemImagem.findMany({ where: { postagemId: input.postagemId }, orderBy: { ordem: "asc" }, select: { id: true } });
@@ -583,7 +596,7 @@ export async function editarFotosComIA(input: { postagemId: string; imagemIds: s
 
 /** Volta as fotos ao original (só a correção leve de luz e cor), desfazendo edição por IA. */
 export async function restaurarFotosOriginais(postagemId: string, imagemIds: string[]): Promise<number> {
-  const fotos = await prisma.postagemImagem.findMany({ where: { postagemId, id: { in: imagemIds } }, select: { id: true, imagemOriginal: true } });
+  const fotos = await prisma.postagemImagem.findMany({ where: { postagemId, id: { in: imagemIds }, videoId: null }, select: { id: true, imagemOriginal: true } });
   for (const f of fotos) {
     const tratada = await tratarFoto(Buffer.from(f.imagemOriginal));
     await prisma.postagemImagem.update({ where: { id: f.id }, data: { imagemTratada: new Uint8Array(tratada.buffer), largura: tratada.largura, altura: tratada.altura } });

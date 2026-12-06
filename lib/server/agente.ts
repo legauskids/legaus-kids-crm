@@ -34,11 +34,13 @@ import {
 } from "@/lib/server/produtos";
 import {
   arquivosRecentesDaConversa,
+  esquecerArquivoDaConversa,
   esquecerFotoDaConversa,
   fotosRecentesDaConversa,
   guardarArquivoDaConversa,
   guardarFotoDaConversa,
   tipoDoArquivo,
+  videosRecentesDaConversa,
   type ArquivoSolto,
   type TipoArquivo,
 } from "@/lib/server/agente-fotos";
@@ -85,6 +87,7 @@ import {
 import { buscarConversasAtendimento, conversaDoAtendimento } from "@/lib/server/busca-conversas";
 import { adicionarFoto, criarPostagem, excluirPostagem, gerarLegendaDaPostagem, imagemDaArte, montarArtesDaPostagem } from "@/lib/server/marketing";
 import { conversarSobrePost } from "@/lib/server/marketing-agente";
+import { emSegundoPlano, guardarVideoInteiro, montarVideosDoPost, servicoDeVideo } from "@/lib/server/postagem-video";
 import type { ConteudoPostagem } from "@/lib/utils/postagem-arte";
 import { type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
 import { totaisDaCotacao } from "@/lib/utils/cotacao-agente";
@@ -310,6 +313,8 @@ type CtxFerramenta = {
   // Marcado quando uma ferramenta usou a imagem desta mensagem (ou a guardou
   // numa ação pendente): aí ela não vai pra memória da conversa.
   imagemConsumida?: boolean;
+  // O mesmo pro arquivo desta mensagem (ex.: o vídeo que virou post).
+  arquivoConsumido?: boolean;
   // Arquivos pra entregar a QUEM PEDIU no próprio canal (Telegram: "manda
   // aqui pra eu ver" o orçamento ou o card) — o adaptador manda no chat.
   arquivos?: ArquivoParaEnviar[];
@@ -4644,12 +4649,12 @@ const FERRAMENTAS: Ferramenta[] = [
           where: a.situacao ? { status: a.situacao } : {},
           orderBy: { criadoEm: "desc" },
           take: 15,
-          select: { numero: true, tipo: true, status: true, contexto: true, legenda: true, agendadaPara: true, publicadaEm: true },
+          select: { numero: true, tipo: true, status: true, contexto: true, legenda: true, agendadaPara: true, publicadaEm: true, _count: { select: { videos: true } } },
         });
         return {
           posts: posts.map(
             (p) =>
-              `#${p.numero} ${TIPO_DO_POST[p.tipo] ?? p.tipo} — ${SITUACAO_DO_POST[p.status] ?? p.status}${p.agendadaPara && p.status === "AGENDADO" ? `, sai ${quando(p.agendadaPara)}` : ""}${p.publicadaEm ? `, publicado ${quando(p.publicadaEm)}` : ""}: ${(p.legenda || p.contexto || "").replace(/\s+/g, " ").slice(0, 90)}`,
+              `#${p.numero} ${TIPO_DO_POST[p.tipo] ?? p.tipo}${p._count.videos ? ` com ${p._count.videos} vídeo(s)` : ""} — ${SITUACAO_DO_POST[p.status] ?? p.status}${p.agendadaPara && p.status === "AGENDADO" ? `, sai ${quando(p.agendadaPara)}` : ""}${p.publicadaEm ? `, publicado ${quando(p.publicadaEm)}` : ""}: ${(p.legenda || p.contexto || "").replace(/\s+/g, " ").slice(0, 90)}`,
           ),
         };
       }
@@ -5370,7 +5375,7 @@ const FERRAMENTAS: Ferramenta[] = [
     // do Bob's Vacaria não tinha pra onde ir).
     name: "criar_post_marketing",
     description:
-      "Cria um post do Instagram/Facebook no módulo Marketing com as fotos que o Marcos mandou nesta conversa (a desta mensagem e as dos últimos 15 minutos, inclusive álbum): trata as fotos (luz e cor), monta as artes no padrão da marca (carrossel e/ou story conforme o tipo), escreve a legenda e deixa o post aguardando aprovação no CRM. No Telegram as artes chegam aqui no chat. Use quando pedirem pra preparar fotos pra postagem/Instagram/Facebook, criar post ou mandar pro marketing. Produto, cliente, cidade e local só se o Marcos disse.",
+      "Cria um post do Instagram/Facebook no módulo Marketing com as fotos e os vídeos que o Marcos mandou nesta conversa (os desta mensagem e os dos últimos 15 minutos, inclusive álbum): trata as fotos (luz e cor), monta as artes no padrão da marca (carrossel e/ou story conforme o tipo; vídeo vai sozinho no slide com a marca por cima, o primeiro vídeo é o story e um vídeo sozinho vira Reels + story), escreve a legenda e deixa o post aguardando aprovação no CRM. No Telegram as artes chegam aqui no chat; o vídeo com a marca chega uns 2 minutos depois. Use quando pedirem pra preparar fotos ou vídeos pra postagem/Instagram/Facebook/Reels, criar post ou mandar pro marketing. Produto, cliente, cidade e local só se o Marcos disse.",
     input_schema: {
       type: "object",
       properties: {
@@ -5407,13 +5412,24 @@ const FERRAMENTAS: Ferramenta[] = [
         negocio?: string;
         fotosPorSlide?: 1 | 2;
       };
-      // A foto desta mensagem primeiro (no álbum é a que traz a legenda), depois
-      // as guardadas da conversa nos últimos 15 min, da mais antiga pra mais nova.
-      const recentes = ctx.identificador
-        ? (await fotosRecentesDaConversa(ctx.identificador, 19)).filter((f) => Date.now() - f.recebidaEm.getTime() < 15 * 60 * 1000).reverse()
-        : [];
-      const fotos = [...(ctx.anexoImagem ? [ctx.anexoImagem.bytes] : []), ...recentes.map((f) => f.bytes)].slice(0, 19);
-      if (fotos.length === 0) return "Não achei fotos nesta conversa nos últimos 15 minutos — mande as fotos (pode ser em álbum) junto com o pedido.";
+      // A foto (ou o vídeo) desta mensagem primeiro (no álbum é a que traz a
+      // legenda), depois as guardadas da conversa nos últimos 15 min, da mais
+      // antiga pra mais nova. Vídeos (2026-12-05) ficam na memória de arquivos.
+      const dentro = (d: Date) => Date.now() - d.getTime() < 15 * 60 * 1000;
+      const [fotosDaConversa, videosDaConversa] = ctx.identificador ? await Promise.all([fotosRecentesDaConversa(ctx.identificador, 19), videosRecentesDaConversa(ctx.identificador, 10)]) : [[], []];
+      const recentes = fotosDaConversa.filter((f) => dentro(f.recebidaEm));
+      const videosRecentes = videosDaConversa.filter((f) => dentro(f.recebidoEm));
+      const videoDesta = ctx.anexoArquivo && tipoDoArquivo(ctx.anexoArquivo.mimetype) === "video" ? ctx.anexoArquivo : null;
+      type Midia = { bytes: Buffer; video?: { mime: string; nome: string }; recebidaEm: number };
+      const midias: Midia[] = [
+        ...(ctx.anexoImagem ? [{ bytes: ctx.anexoImagem.bytes, recebidaEm: 0 }] : []),
+        ...(videoDesta ? [{ bytes: videoDesta.bytes, video: { mime: videoDesta.mimetype, nome: videoDesta.nomeArquivo }, recebidaEm: 0 }] : []),
+        ...[
+          ...recentes.map((f) => ({ bytes: f.bytes, recebidaEm: f.recebidaEm.getTime() })),
+          ...videosRecentes.map((f) => ({ bytes: f.bytes, video: { mime: f.mimetype, nome: f.nome }, recebidaEm: f.recebidoEm.getTime() })),
+        ].sort((x, y) => x.recebidaEm - y.recebidaEm),
+      ].slice(0, 19);
+      if (midias.length === 0) return "Não achei fotos nem vídeos nesta conversa nos últimos 15 minutos — mande as fotos ou os vídeos (pode ser em álbum) junto com o pedido.";
 
       let negocioId: string | null = null;
       let avisoNegocio: string | null = null;
@@ -5438,7 +5454,24 @@ const FERRAMENTAS: Ferramenta[] = [
         fotosPorSlide: a.fotosPorSlide === 1 ? 1 : 2,
         criadoPorId: ctx.usuarioId,
       });
-      await Promise.all(fotos.map((bytes, i) => adicionarFoto(post.id, bytes, "image/jpeg", i)));
+      await Promise.all(midias.map((m, i) => (m.video ? null : adicionarFoto(post.id, m.bytes, "image/jpeg", i))));
+      // Vídeo: guarda em partes e o servidor (ffmpeg) lê e tira o quadro das artes — um por vez.
+      const avisosVideo: string[] = [];
+      for (const [i, m] of midias.entries()) {
+        if (!m.video) continue;
+        const videoId = await guardarVideoInteiro(post.id, m.bytes, { nome: m.video.nome, mime: m.video.mime, ordem: i });
+        try {
+          await servicoDeVideo.ler(videoId);
+        } catch (e) {
+          await prisma.postagemVideo.delete({ where: { id: videoId } });
+          avisosVideo.push(`o vídeo ${i + 1} ficou de fora (${e instanceof Error ? e.message : "não consegui ler"})`);
+        }
+      }
+      const comVideo = midias.some((m) => m.video) && avisosVideo.length < midias.filter((m) => m.video).length;
+      if (!(await prisma.postagemImagem.count({ where: { postagemId: post.id } }))) {
+        await excluirPostagem(post.id);
+        return `Não consegui usar os vídeos: ${avisosVideo.join("; ")}. Mande de novo (ou em MP4).`;
+      }
       await montarArtesDaPostagem(post.id);
       const artes = await prisma.postagemArte.findMany({ where: { postagemId: post.id }, orderBy: { ordem: "asc" }, select: { id: true, formato: true } });
       const previa = conversaNoTelegram(ctx) ? previaDasArtes(artes) : [];
@@ -5450,15 +5483,30 @@ const FERRAMENTAS: Ferramenta[] = [
           for (const arte of previa) await imagemDaArte(arte.id);
         })(),
       ]);
-      // As fotos viraram post: saem da memória da conversa (não vão parar num produto depois).
+      // As fotos e os vídeos viraram post: saem da memória da conversa (não vão parar num produto depois).
       if (ctx.anexoImagem) ctx.imagemConsumida = true;
+      if (videoDesta) ctx.arquivoConsumido = true;
       for (const f of recentes) await esquecerFotoDaConversa(f.comandoId);
+      for (const f of videosRecentes) await esquecerArquivoDaConversa(f.comandoId);
       for (const arte of previa) entregarNoChat(ctx, { tipo: "arte-post", arteId: arte.id });
+      if (comVideo) {
+        // O vídeo com a marca leva 1 a 2 min: é montado depois da resposta e, no Telegram, chega aqui no chat.
+        if (conversaNoTelegram(ctx)) await prisma.postagem.update({ where: { id: post.id }, data: { avisoTelegram: ctx.identificador?.slice(3) } });
+        emSegundoPlano(() => montarVideosDoPost(post.id));
+      }
       return {
         post: post.numero,
         link: `${URL_BASE}/marketing/${post.id}`,
-        fotos_usadas: fotos.length,
-        artes: artes.map((x, i) => `${i + 1}: ${x.formato === "STORY" ? "story" : i === 0 ? "capa" : "slide"}`).join(", "),
+        fotos_usadas: midias.filter((m) => !m.video).length,
+        videos_usados: midias.filter((m) => m.video).length - avisosVideo.length,
+        ...(avisosVideo.length && { aviso_video: avisosVideo.join("; ") }),
+        ...(comVideo && {
+          video:
+            "As artes com vídeo que foram aqui no chat são um quadro do vídeo com a marca; o vídeo com a marca fica pronto em 1 a 2 minutos" +
+            (conversaNoTelegram(ctx) ? " e chega aqui no chat." : " — aparece no CRM.") +
+            " Entra até 60 s de cada vídeo (dá pra escolher o trecho e tirar o som pelo ajustar_post_marketing ou na tela).",
+        }),
+        artes: artes.map((x, i) => `${i + 1}: ${x.formato === "STORY" ? (artes.length === 1 && comVideo ? "Reels + story (vídeo)" : "story") : i === 0 ? "capa" : "slide"}`).join(", "),
         artes_enviadas_no_chat: conversaNoTelegram(ctx) ? previaDasArtes(artes).length : 0,
         legenda: legenda ?? "(a IA não escreveu a legenda agora — dá pra gerar no CRM)",
         status: "aguardando aprovação no CRM (o Marcos aprova no botão Aprovar)",
@@ -5471,7 +5519,7 @@ const FERRAMENTAS: Ferramenta[] = [
   {
     name: "ajustar_post_marketing",
     description:
-      "Repassa um pedido de ajuste ao assistente do Marketing para um post (o último criado por quem pediu, ou o número informado): título, selos (inclusive o de localização), logo, enquadramento (\"brinquedo cortado\", \"diminui a foto pra caber\"), trocar foto, legenda e — só quando o Marcos pedir — edição da foto por IA (\"troca a terra por grama\", \"tira o balde do chão\", \"volta a foto ao original\"). Ex.: \"aumenta a logo\", \"troca a capa pela foto 3\", \"legenda mais curta\". No Telegram, as artes que mudarem chegam aqui de novo (a edição por IA chega em 1 a 2 min, com aviso).",
+      "Repassa um pedido de ajuste ao assistente do Marketing para um post (o último criado por quem pediu, ou o número informado): título, selos (inclusive o de localização), logo, enquadramento (\"brinquedo cortado\", \"diminui a foto pra caber\"), trocar foto, legenda, trecho e som dos vídeos (\"corta do segundo 5 ao 20\", \"tira o som do vídeo\") e — só quando o Marcos pedir — edição da foto por IA (\"troca a terra por grama\", \"tira o balde do chão\", \"volta a foto ao original\"). Ex.: \"aumenta a logo\", \"troca a capa pela foto 3\", \"legenda mais curta\". No Telegram, as artes que mudarem chegam aqui de novo (a edição por IA chega em 1 a 2 min, com aviso).",
     input_schema: {
       type: "object",
       properties: {
@@ -5492,6 +5540,11 @@ const FERRAMENTAS: Ferramenta[] = [
       const depois = await prisma.postagemArte.findMany({ where: { postagemId: post.id }, orderBy: { ordem: "asc" }, select: { id: true, formato: true, atualizadoEm: true } });
       const mudaram = depois.filter((x) => antes.get(x.id) !== x.atualizadoEm.getTime());
       if (conversaNoTelegram(ctx)) for (const arte of previaDasArtes(mudaram)) entregarNoChat(ctx, { tipo: "arte-post", arteId: arte.id });
+      // Vídeo que mudou (trecho, som, marca) é montado de novo e, no Telegram, chega aqui quando fica pronto.
+      if (await prisma.postagemVideo.count({ where: { postagemId: post.id } })) {
+        if (conversaNoTelegram(ctx)) await prisma.postagem.update({ where: { id: post.id }, data: { avisoTelegram: ctx.identificador?.slice(3) } });
+        emSegundoPlano(() => montarVideosDoPost(post.id));
+      }
       return { post: post.numero, link: `${URL_BASE}/marketing/${post.id}`, resposta_do_marketing: r.resposta, artes_que_mudaram: mudaram.length };
     },
   },
@@ -6045,7 +6098,7 @@ Regras:
 - Se o Marcos disser que um cliente/contato "está duplicado" ou "é o mesmo", use mesclar_clientes (nunca crie/edite tentando contornar) — ela junta o histórico dos dois (conversas, negócios, orçamentos, tarefas, notas fiscais) no que for mantido e apaga o duplicado. Pra apagar um cadastro de cliente sem nada vinculado, use excluir_cliente. Antes de dizer que não consegue fazer alguma ação de cliente/contato (corrigir, editar, apagar, mesclar), confira se não existe ferramenta pra isso — você tem criar_cliente, atualizar_cliente, excluir_cliente e mesclar_clientes.
 - CNPJ: "cadastra esse CNPJ", "cria o cadastro do 03.775.159/0283-48" → criar_cliente só com o cnpj (e o tipo, se disserem fornecedor) — os dados da empresa vêm da Receita sozinhos, não peça o nome. "Consulta o CNPJ X" → consultar_cnpj. "Completa o cadastro da X pelo CNPJ" → atualizar_cliente com preencherPeloCnpj.
 - Quando vier um PDF anexado (cartão CNPJ, orçamento de terceiro, cotação escaneada etc.), leia o conteúdo de verdade e use os dados extraídos pra executar o que o Marcos pediu — ex: cartão CNPJ + "cadastra esse cliente" = extrair razão social, CNPJ, endereço e chamar criar_cliente/atualizar_cliente com esses dados, sem pedir pro Marcos digitar de novo o que já está no PDF. Se algum dado importante não estiver legível/presente no PDF, pergunte só esse dado específico.
-- Fotos pra postagem (Instagram, Facebook, "prepara essas fotos pra postar", "cria o post da entrega", "manda pro marketing"): use criar_post_marketing — ela pega a foto desta mensagem e as da conversa dos últimos 15 min (inclusive o álbum inteiro) e deixa o post pronto no Marketing, aguardando aprovação. "Entrega de X" → conteudo ENTREGA e produto X; "selo de localização (Y)"/"local Y" → local Y. Não é cadastro de produto: foto de obra com pedido de postagem nunca vai pra criar_produto. As artes já saem enquadradas pra mostrar os brinquedos inteiros. Edição da foto por IA (trocar terra por grama, tirar objeto ou sujeira) existe, mas SÓ quando o Marcos pede — nunca ofereça como já feita nem faça por conta própria; a logo e a marca nunca são editadas, e os brinquedos nunca são alterados. Se o pedido de criar o post já vier com edição de foto ("corrige a grama onde tem terra"), depois do criar_post_marketing chame ajustar_post_marketing com esse pedido. Na resposta, diga o número do post, o que foi montado, mostre a legenda e lembre que a aprovação é no CRM (as artes já foram aqui no chat). Pedidos de ajuste depois ("aumenta a logo", "troca a capa", "legenda mais curta") → ajustar_post_marketing.
+- Fotos ou vídeos pra postagem (Instagram, Facebook, Reels, "prepara essas fotos pra postar", "faz o post com esse vídeo", "cria o post da entrega", "manda pro marketing"): use criar_post_marketing — ela pega as fotos e os vídeos desta mensagem e os da conversa dos últimos 15 min (inclusive o álbum inteiro) e deixa o post pronto no Marketing, aguardando aprovação. Vídeo entra com a marca por cima (até 60 s; trecho e som se ajustam com ajustar_post_marketing); você não assiste ao vídeo, só vê um quadro dele — não descreva o que acontece nele. O vídeo com a marca fica pronto 1 a 2 min depois (no Telegram chega no chat): nunca diga que já está pronto. "Entrega de X" → conteudo ENTREGA e produto X; "selo de localização (Y)"/"local Y" → local Y. Não é cadastro de produto: foto de obra com pedido de postagem nunca vai pra criar_produto. As artes já saem enquadradas pra mostrar os brinquedos inteiros. Edição da foto por IA (trocar terra por grama, tirar objeto ou sujeira) existe, mas SÓ quando o Marcos pede — nunca ofereça como já feita nem faça por conta própria; a logo e a marca nunca são editadas, e os brinquedos nunca são alterados. Se o pedido de criar o post já vier com edição de foto ("corrige a grama onde tem terra"), depois do criar_post_marketing chame ajustar_post_marketing com esse pedido. Na resposta, diga o número do post, o que foi montado, mostre a legenda e lembre que a aprovação é no CRM (as artes já foram aqui no chat). Pedidos de ajuste depois ("aumenta a logo", "troca a capa", "legenda mais curta") → ajustar_post_marketing.
 - Se vier um ORÇAMENTO ANTIGO anexado (PDF ou foto) pedindo pra "virar contrato"/"transformar em contrato" — um orçamento de venda que nunca entrou no CRM —, use gerar_contrato_de_orcamento_antigo. Ela cria o negócio E o contrato de uma vez. Pergunte qual empresa emitiu (Legaus Kids ou Idezza) se não estiver claro no pedido ou no documento.
 - Contrato pode ser emitido em nome da Legaus Kids OU da Idezza — duas pessoas jurídicas diferentes que a Legaus Kids usa pra vender. Sempre que for gerar/mencionar um contrato novo (inclusive gerar_contrato_de_orcamento_antigo), confirme qual das duas antes, não assuma Legaus por padrão sem perguntar quando não estiver óbvio pelo contexto.
 - Quando vier uma imagem anexada (foto de produto, print, etc.), você consegue ver ela de verdade. Se o pedido for pra salvar/anexar/trocar a foto de um produto do catálogo ("anexa essa foto no produto X", "troca a imagem desse produto"), use anexar_foto_produto. A foto NÃO precisa vir na mesma mensagem: a ferramenta usa a foto desta mensagem ou, se não tiver, a mais recente da conversa (até 30 min) — então nunca diga que a foto "veio em outra mensagem" nem peça pra reenviar sem antes chamar a ferramenta; só peça a foto se a ferramenta disser que não tem nenhuma. Se ela responder precisaEscolherFoto, pergunte qual das fotos (a última ou a penúltima, com o horário). Trocar a foto de um produto que já tem foto pede confirmação sozinho; pra voltar a foto anterior ("desfaz", "essa foto era de outro produto") use desfazer_foto_produto.
@@ -6265,7 +6318,7 @@ async function rodarAgenteClaude(
     canal?: CanalAgente;
     // Quem chamou lê daqui, no fim, se a imagem da mensagem foi usada
     // (ctx.imagemConsumida) — é o próprio objeto ctx das ferramentas.
-    estado?: { imagemConsumida?: boolean; arquivos?: ArquivoParaEnviar[] };
+    estado?: { imagemConsumida?: boolean; arquivoConsumido?: boolean; arquivos?: ArquivoParaEnviar[] };
   } = {},
 ): Promise<{
   texto: string;
@@ -6809,7 +6862,7 @@ export async function processarComandoAgente(input: EntradaComando): Promise<Res
   }
 
   const usuario = await prisma.user.findUnique({ where: { id: input.usuarioId }, select: { id: true, isAdmin: true, permissoes: true } });
-  const estado: { imagemConsumida?: boolean; arquivos?: ArquivoParaEnviar[] } = {};
+  const estado: { imagemConsumida?: boolean; arquivoConsumido?: boolean; arquivos?: ArquivoParaEnviar[] } = {};
   const resultado = await rodarAgenteClaude(input.texto, input.usuarioId, input.identificador, input.anexoPdf, input.anexoImagem, input.anexoArquivo, {
     anexoAudio: input.anexoAudio,
     rascunhoDespesaId: rascunho?.id ?? null,
@@ -6857,7 +6910,7 @@ export async function processarComandoAgente(input: EntradaComando): Promise<Res
       : input.anexoAudio
         ? { bytes: Buffer.from(input.anexoAudio.base64, "base64"), mimetype: input.anexoAudio.mimetype, nome: nomeDoAudio(input.anexoAudio.mimetype) }
         : null;
-  if (arquivoDaMensagem) {
+  if (arquivoDaMensagem && !estado.arquivoConsumido) {
     await guardarArquivoDaConversa(comandoId, arquivoDaMensagem).catch((erro) =>
       console.error(`[agente] não consegui guardar o arquivo da conversa: ${erro instanceof Error ? erro.message : erro}`),
     );

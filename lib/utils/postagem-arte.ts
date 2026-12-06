@@ -301,9 +301,16 @@ export function elementosDaCapa(formato: FormatoArte, titulo: [string, string], 
   return elementos;
 }
 
-export type FotoDoPost = { id: string; largura: number; altura: number };
+/** video: é o quadro de um vídeo do post (2026-12-05) — a arte com ele sai em vídeo. */
+export type FotoDoPost = { id: string; largura: number; altura: number; video?: boolean };
 
 const vertical = (f: FotoDoPost) => f.altura > f.largura * 1.05;
+
+/**
+ * Logo da arte em pé quando ela também é o Reels: acima da legenda e dos
+ * botões, que cobrem o pé do vídeo no Reels (no story bastam 250 px).
+ */
+export const LOGO_REELS = { larg: 360, base: 1920 - 420 };
 
 function caixaInteira(formato: FormatoArte): [number, number, number, number] {
   const { w, h } = TAMANHO_ARTE[formato];
@@ -352,51 +359,65 @@ export const MAX_CARROSSEL = 10;
  * Fotos dos slides de uma entrega, fora a da capa. Com 2 por slide, as
  * deitadas vão primeiro (ficam melhores empilhadas); com 1 por slide, na
  * ordem em que vieram (pedido do Marcos de 2026-10-21: "um slide pra cada
- * foto"). No máximo 9 slides (carrossel de 10 com a capa).
+ * foto"). Vídeo vai sempre sozinho, no slide inteiro: com 2 por slide, logo
+ * depois da capa. No máximo 9 slides (carrossel de 10 com a capa).
  */
 export function slidesDasFotos(fotos: FotoDoPost[], capaId: string, porSlide: FotosPorSlide): { slides: DadosArte[]; foraDoCarrossel: number } {
   const resto = fotos.filter((f) => f.id !== capaId);
-  const ordem = porSlide === 2 ? [...resto.filter((f) => !vertical(f)), ...resto.filter(vertical)] : resto;
-  const slides: DadosArte[] = [];
-  let usadas = 0;
-  for (let i = 0; i < ordem.length && slides.length < MAX_CARROSSEL - 1; i += porSlide) {
-    const grupo = ordem.slice(i, i + porSlide);
-    slides.push(slide(grupo));
-    usadas += grupo.length;
+  const soFotos = resto.filter((f) => !f.video);
+  const grupos: FotoDoPost[][] = [];
+  if (porSlide === 1) grupos.push(...resto.map((f) => [f]));
+  else {
+    const ordem = [...soFotos.filter((f) => !vertical(f)), ...soFotos.filter(vertical)];
+    grupos.push(...resto.filter((f) => f.video).map((f) => [f]));
+    for (let i = 0; i < ordem.length; i += 2) grupos.push(ordem.slice(i, i + 2));
   }
-  return { slides, foraDoCarrossel: ordem.length - usadas };
+  const usados = grupos.slice(0, MAX_CARROSSEL - 1);
+  return { slides: usados.map(slide), foraDoCarrossel: resto.length - usados.reduce((n, g) => n + g.length, 0) };
 }
 
 /**
  * Artes iniciais de um post (seção 3, "Formatos por tipo de post"): foto
  * vertical vai pra capa e pro story; as largas vão de 2 em 2 nos slides.
+ * Vídeos (2026-12-05): a capa continua sendo foto (sem foto, o primeiro
+ * vídeo), o story é o primeiro vídeo e um vídeo sozinho vira uma arte em pé
+ * só — o Reels do feed e o story ao mesmo tempo.
  */
 export function montarArtes(p: PedidoArtes): ArteMontada[] {
   if (p.fotos.length === 0) return [];
-  const ordenadas = [...p.fotos];
-  const principal = ordenadas.find(vertical) ?? ordenadas[0];
-  const resto = ordenadas.filter((f) => f.id !== principal.id);
-  const story = (): ArteMontada => ({ formato: "STORY", dados: capa("STORY", principal, p.titulo, p.selos) });
+  const fotos = p.fotos.filter((f) => !f.video);
+  const videos = p.fotos.filter((f) => f.video);
+  const principal = fotos.find(vertical) ?? fotos[0] ?? videos[0];
+  const resto = p.fotos.filter((f) => f.id !== principal.id);
+  const story = (): ArteMontada => ({ formato: "STORY", dados: capa("STORY", videos[0] ?? principal, p.titulo, p.selos) });
+  const reels = (): ArteMontada => {
+    const dados = capa("STORY", videos[0], p.titulo, p.selos);
+    return { formato: "STORY", dados: { ...dados, elementos: dados.elementos.map((e) => (e.tipo === "logo" ? { ...e, larg: LOGO_REELS.larg, base: LOGO_REELS.base } : e)) } };
+  };
+  const soUmVideo = fotos.length === 0 && videos.length === 1;
 
   switch (p.conteudo) {
     case "INSTALACAO":
     case "TBT":
       return [story()];
     case "PRODUTO":
-      return [{ formato: "FEED", dados: capa("FEED", principal, p.titulo, p.selos) }, story()];
+      return soUmVideo ? [reels()] : [{ formato: "FEED", dados: capa("FEED", principal, p.titulo, p.selos) }, story()];
     case "BENEFICIOS": {
       const artes: ArteMontada[] = [{ formato: "FEED", dados: capa("FEED", principal, p.titulo, p.selos) }];
       const argumentos = (p.argumentos ?? []).map((a) => a.trim()).filter(Boolean).slice(0, MAX_CARROSSEL - 1);
+      // Fundo dos argumentos: as fotos primeiro (o mesmo vídeo em vários slides cansa).
+      const fundos = resto.filter((f) => !f.video).length ? resto.filter((f) => !f.video) : resto;
       argumentos.forEach((argumento, i) => {
-        const foto = resto.length ? resto[i % resto.length] : principal;
+        const foto = fundos.length ? fundos[i % fundos.length] : principal;
         artes.push({ formato: "FEED", dados: capa("FEED", foto, ["", argumento], []) });
       });
       return artes;
     }
     case "ENTREGA":
     default: {
+      if (soUmVideo) return [reels()];
       const artes: ArteMontada[] = [{ formato: "FEED", dados: capa("FEED", principal, p.titulo, p.selos) }];
-      // Slides: 2 fotos empilhadas (padrão) ou 1 por slide.
+      // Slides: 2 fotos empilhadas (padrão) ou 1 por slide; vídeo sempre sozinho.
       for (const dados of slidesDasFotos(p.fotos, principal.id, p.fotosPorSlide ?? 2).slides) artes.push({ formato: "FEED", dados });
       artes.push(story());
       return artes;
@@ -463,11 +484,14 @@ export function sanitizarDadosArte(
   imagensDoPost: string[],
   /** Onde estão os brinquedos, descoberto no servidor (o que vem do navegador não vale). */
   alvosDoServidor?: Map<string, AlvoFoto | null>,
+  /** Quadros de vídeo do post: vídeo só entra em arte de uma foto só (não divide slide). */
+  videosDoPost: string[] = [],
 ): DadosArte {
   const { w, h } = guardada;
   const fotos: FotoArte[] = guardada.fotos.map((g, i) => {
     const e = enviada.fotos?.[i];
-    const imagemId = e && imagensDoPost.includes(e.imagemId) ? e.imagemId : g.imagemId;
+    const aceita = (id: string) => imagensDoPost.includes(id) && (guardada.fotos.length === 1 || !videosDoPost.includes(id));
+    const imagemId = e && aceita(e.imagemId) ? e.imagemId : g.imagemId;
     const alvo = alvosDoServidor?.get(imagemId) ?? (imagemId === g.imagemId ? g.alvo : undefined);
     return {
       imagemId,
