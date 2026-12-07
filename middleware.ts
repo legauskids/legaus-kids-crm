@@ -19,6 +19,8 @@ export const config = {
   matcher: [
     // fontes-marca: Baloo 2 e Nunito (OFL) da prévia do editor de posts.
     // legaus-logo.png: aparece no link público do orçamento, pra quem não tem login.
-    "/((?!login|publico|api/auth|api/integracoes|api/agente|api/telegram|api/push|api/pdf|api/imagem|fontes-marca|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|manifest.webmanifest|legaus-logo\\.png|logo-mark.*\\.svg|icon-.*\\.png).*)",
+    // api/marketing/videos: o agente chama a leitura do vídeo por link assinado, sem cookie
+    // (2026-12-07); a rota confere a assinatura ou a sessão ela mesma.
+    "/((?!login|publico|api/auth|api/integracoes|api/agente|api/telegram|api/push|api/pdf|api/imagem|api/marketing/videos|fontes-marca|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|manifest.webmanifest|legaus-logo\\.png|logo-mark.*\\.svg|icon-.*\\.png).*)",
   ],
 };
