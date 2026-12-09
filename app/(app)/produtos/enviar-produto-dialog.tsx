@@ -32,17 +32,21 @@ import {
   type FormatoEnvioProduto,
 } from "@/lib/utils/produto-envio";
 import type { ProdutoVM } from "@/app/(app)/produtos/produtos-shell";
+import { tituloCatalogo } from "@/lib/utils/catalogo-linha";
 
 /**
  * Mandar produtos do catálogo pelo WhatsApp (pedidos do Marcos de
  * 2026-10-14 e 15): um produto em card (imagem) ou PDF (ficha); vários
- * produtos selecionados num PDF só, um por página.
+ * produtos selecionados num PDF só, um por página. catalogo = a linha,
+ * quando é o catálogo dela (2026-12-09): dá nome ao PDF e à mensagem.
  */
 export function EnviarProdutoDialog({
   produtos,
+  catalogo,
   onOpenChange,
 }: {
   produtos: ProdutoVM[];
+  catalogo?: string | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const [formato, setFormato] = useState<FormatoEnvioProduto>("CARD");
@@ -55,7 +59,7 @@ export function EnviarProdutoDialog({
 
   if (produtos.length === 0) return null;
 
-  const varios = produtos.length > 1;
+  const varios = produtos.length > 1 || Boolean(catalogo);
   const produto = produtos[0];
   const formatoFinal: FormatoEnvioProduto = varios ? "PDF" : formato;
   const ocultarValor = !mostrarPreco;
@@ -66,10 +70,11 @@ export function EnviarProdutoDialog({
     ? caminhoArquivoProdutos(
         produtos.map((p) => p.id),
         ocultarValor,
+        catalogo,
       )
     : caminhoArquivoProduto(produto.id, formatoFinal, ocultarValor);
   const textoPadrao = varios
-    ? textoEnvioProdutos(produtos)
+    ? textoEnvioProdutos(produtos, null, catalogo)
     : textoEnvioProduto(produto, formatoFinal);
 
   function enviar() {
@@ -87,6 +92,7 @@ export function EnviarProdutoDialog({
         ? enviarProdutosPdfWhatsAppAction({
             ...comum,
             produtoIds: produtos.map((p) => p.id),
+            catalogo: catalogo ?? undefined,
           })
         : enviarProdutoWhatsAppAction({
             ...comum,
@@ -112,7 +118,8 @@ export function EnviarProdutoDialog({
         {varios ? (
           <div className="-mt-2 space-y-1">
             <p className="text-sm text-muted-foreground">
-              {produtos.length} produtos num PDF só, um por página, nesta ordem:
+              {catalogo ? `${tituloCatalogo(catalogo)}: ` : ""}
+              {produtos.length} {produtos.length === 1 ? "produto" : "produtos"} num PDF só, um por página, nesta ordem:
             </p>
             <ol className="max-h-28 list-decimal overflow-y-auto rounded-md border bg-muted/30 py-1.5 pl-8 pr-2 text-sm">
               {produtos.map((p) => (

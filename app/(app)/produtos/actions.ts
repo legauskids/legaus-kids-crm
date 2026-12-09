@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { requireModulo, requireUser } from "@/lib/auth/guards";
 import { enviarProdutoPorWhatsApp, enviarProdutosPdfPorWhatsApp } from "@/lib/server/produto-envio";
+import { salvarCatalogoLinha } from "@/lib/server/catalogo-linha";
+import { adicionarFotosAplicacao, removerFotoAplicacao } from "@/lib/server/produto-aplicacao";
 import type { FormatoEnvioProduto } from "@/lib/utils/produto-envio";
 import {
   criarProduto,
@@ -184,13 +186,14 @@ export async function enviarProdutoWhatsAppAction(input: {
   }
 }
 
-/** Vários produtos selecionados num PDF só, pelo WhatsApp. */
+/** Vários produtos selecionados num PDF só, pelo WhatsApp; catalogo = a linha, no catálogo dela. */
 export async function enviarProdutosPdfWhatsAppAction(input: {
   produtoIds: string[];
   telefone: string;
   ocultarValor: boolean;
   mensagem?: string;
   nomeContato?: string;
+  catalogo?: string;
 }): Promise<{ ok: true; para: string } | { error: string }> {
   await requireModulo("produtos");
   try {
@@ -200,4 +203,48 @@ export async function enviarProdutosPdfWhatsAppAction(input: {
   } catch (erro) {
     return { error: erro instanceof Error ? erro.message : "Não foi possível enviar agora." };
   }
+}
+
+/** Catálogo da linha: a lista na ordem da tela e quem fica de fora (pedido de 2026-12-09). */
+export async function salvarCatalogoLinhaAction(
+  categoria: string,
+  itens: { id: string; noCatalogo: boolean }[],
+): Promise<{ ok: true } | { error: string }> {
+  await requireModulo("produtos");
+  if (!categoria.trim() || !Array.isArray(itens)) return { error: "Dados inválidos." };
+  try {
+    await salvarCatalogoLinha(categoria, itens.map((i) => ({ id: String(i.id), noCatalogo: Boolean(i.noCatalogo) })));
+    revalidatePath("/produtos");
+    revalidatePath("/cadastros");
+    return { ok: true };
+  } catch (erro) {
+    return { error: erro instanceof Error ? erro.message : "Não foi possível salvar o catálogo." };
+  }
+}
+
+/** Foto de aplicação (o produto instalado), uma por chamada pra ficar abaixo do limite de envio — 2026-12-09. */
+export async function adicionarFotoAplicacaoAction(
+  produtoId: string,
+  formData: FormData,
+): Promise<{ id: string } | { error: string }> {
+  await requireModulo("produtos");
+  const arquivo = formData.get("foto");
+  if (!(arquivo instanceof File) || arquivo.size === 0) return { error: "Escolha uma foto." };
+  if (!arquivo.type.startsWith("image/")) return { error: "O arquivo precisa ser uma imagem." };
+  try {
+    const { ids } = await adicionarFotosAplicacao(produtoId, [Buffer.from(await arquivo.arrayBuffer())]);
+    revalidatePath("/produtos");
+    revalidatePath("/cadastros");
+    return { id: ids[0] };
+  } catch (erro) {
+    return { error: erro instanceof Error ? erro.message : "Não consegui guardar a foto." };
+  }
+}
+
+export async function removerFotoAplicacaoAction(fotoId: string): Promise<{ ok: true }> {
+  await requireModulo("produtos");
+  await removerFotoAplicacao(fotoId);
+  revalidatePath("/produtos");
+  revalidatePath("/cadastros");
+  return { ok: true };
 }

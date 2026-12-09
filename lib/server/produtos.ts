@@ -23,7 +23,11 @@ export const CATEGORIAS_FIXAS = [
 ];
 
 export function listarProdutosAgrupados() {
-  return prisma.produto.findMany({ orderBy: [{ categoria: "asc" }, { nome: "asc" }] });
+  return prisma.produto.findMany({
+    orderBy: [{ categoria: "asc" }, { nome: "asc" }],
+    // Só os ids das fotos de aplicação (2026-12-09): os bytes vêm pela rota.
+    include: { fotosAplicacao: { select: { id: true }, orderBy: { ordem: "asc" } } },
+  });
 }
 
 export type CriarProdutoInput = {

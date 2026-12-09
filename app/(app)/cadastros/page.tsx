@@ -73,6 +73,9 @@ export default async function CadastrosPage() {
         markupPercentual: p.markupPercentual,
         impostoPercentual: p.impostoPercentual,
         instalacaoCentavos: p.instalacaoCentavos,
+        noCatalogo: p.noCatalogo,
+        ordemCatalogo: p.ordemCatalogo,
+        fotosAplicacao: p.fotosAplicacao.map((f) => f.id),
       }))}
     />
   );

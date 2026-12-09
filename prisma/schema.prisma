@@ -661,9 +661,31 @@ model Produto {
   impostoPercentual    Float?
   instalacaoCentavos   Int?
 
+  // Catálogo em PDF da linha (= categoria), pedido de 2026-12-09: o produto
+  // novo já entra; noCatalogo=false tira. ordemCatalogo = a posição escolhida;
+  // sem posição vai pro fim, por nome (lib/utils/catalogo-linha.ts).
+  noCatalogo    Boolean @default(true)
+  ordemCatalogo Int?
+
   orcamentoItens OrcamentoItem[]
+  fotosAplicacao ProdutoFotoAplicacao[]
 
   @@index([categoria])
+}
+
+// Fotos de aplicação do produto (o piso instalado, o espaço pronto), até 3,
+// que vão no catálogo e na ficha junto da foto principal — pedido de
+// 2026-12-09. Já reduzidas (lib/server/produto-aplicacao.ts).
+model ProdutoFotoAplicacao {
+  id        String   @id @default(cuid())
+  produtoId String
+  produto   Produto  @relation(fields: [produtoId], references: [id], onDelete: Cascade)
+  ordem     Int
+  bytes     Bytes
+  mime      String   @default("image/jpeg")
+  criadoEm  DateTime @default(now())
+
+  @@index([produtoId, ordem])
 }
 
 model Orcamento {

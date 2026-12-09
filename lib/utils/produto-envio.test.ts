@@ -31,9 +31,12 @@ describe("vários produtos num PDF", () => {
     expect(textoEnvioProdutos(["A", "B", "C", "D", "E", "F", "G"].map(p))).toBe("Segue o PDF com 7 produtos da Legaus Kids: A, B, C, D, E e mais 2.");
     expect(textoEnvioProdutos([p("Só um")])).toBe("Segue a ficha do produto *Só um*.");
     expect(textoEnvioProdutos([p("A"), p("B")], " Oi! ")).toBe("Oi!");
+    expect(textoEnvioProdutos([p("A"), p("B")], null, "Pisos")).toBe("Segue o catálogo *Pisos* da Legaus Kids, com 2 produtos.");
+    expect(textoEnvioProdutos([p("A"), p("B")], "Oi!", "Pisos")).toBe("Oi!");
   });
   it("rota com os ids na ordem e o preço oculto", () => {
     expect(caminhoArquivoProdutos(["b", "a"], false)).toBe("/api/pdf/produtos?ids=b%2Ca");
     expect(caminhoArquivoProdutos(["a"], true)).toBe("/api/pdf/produtos?ids=a&ocultarValor=1");
+    expect(caminhoArquivoProdutos(["a"], false, "Parque Infantil")).toBe("/api/pdf/produtos?ids=a&catalogo=Parque%20Infantil");
   });
 });

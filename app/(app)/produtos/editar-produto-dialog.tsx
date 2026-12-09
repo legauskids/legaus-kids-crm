@@ -23,6 +23,7 @@ import {
   type ProdutoFormState,
 } from "@/app/(app)/produtos/actions";
 import type { ProdutoVM } from "@/app/(app)/produtos/produtos-shell";
+import { FotosAplicacao } from "@/app/(app)/produtos/fotos-aplicacao";
 
 const initialState: ProdutoFormState = {};
 
@@ -166,6 +167,8 @@ export function EditarProdutoDialog({
               </p>
             </div>
             {erroFoto && <p className="text-center text-xs text-destructive">{erroFoto}</p>}
+
+            <FotosAplicacao produtoId={produto.id} iniciais={produto.fotosAplicacao} />
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">

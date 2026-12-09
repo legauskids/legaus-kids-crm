@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { gerarCardProdutoBuffer } from "@/lib/server/produto-cards";
 import { imagemDaArte } from "@/lib/server/marketing";
 import { filtroContasDaUrl } from "@/lib/utils/contas-pagar";
+import { tituloCatalogo } from "@/lib/utils/catalogo-linha";
 
 // Arquivo que o agente entrega pra QUEM PEDIU, no próprio canal da conversa
 // (pedido de 2026-10-14). No Telegram não existe "o WhatsApp de quem pediu":
@@ -20,8 +21,8 @@ export type ArquivoParaEnviar =
   // Contrato e apresentação do orçamento em PDF (2026-12-01).
   | { tipo: "contrato-pdf"; contratoId: string }
   | { tipo: "apresentacao-pdf"; orcamentoId: string }
-  // Vários produtos num PDF só, o catálogo (2026-12-02).
-  | { tipo: "produtos-pdf"; produtoIds: string[]; ocultarValor?: boolean };
+  // Vários produtos num PDF só, o catálogo (2026-12-02); catalogo = a linha (2026-12-09).
+  | { tipo: "produtos-pdf"; produtoIds: string[]; ocultarValor?: boolean; catalogo?: string };
 
 export type ArquivoGerado = { bytes: Buffer; nome: string; mime: string; legenda?: string };
 
@@ -50,8 +51,8 @@ export async function gerarArquivoParaEnviar(arquivo: ArquivoParaEnviar): Promis
   }
   if (arquivo.tipo === "produtos-pdf") {
     const { gerarPdfProdutos } = await import("@/lib/server/pdf/produto-pdf");
-    const { buffer, nomeArquivo } = await gerarPdfProdutos(arquivo.produtoIds, { ocultarValor: arquivo.ocultarValor });
-    return { bytes: buffer, nome: nomeArquivo, mime: "application/pdf" };
+    const { buffer, nomeArquivo } = await gerarPdfProdutos(arquivo.produtoIds, { ocultarValor: arquivo.ocultarValor, catalogo: arquivo.catalogo });
+    return { bytes: buffer, nome: nomeArquivo, mime: "application/pdf", legenda: arquivo.catalogo ? `${tituloCatalogo(arquivo.catalogo)} (${arquivo.produtoIds.length} produtos)` : undefined };
   }
   if (arquivo.tipo === "arte-post") {
     const arte = await imagemDaArte(arquivo.arteId);

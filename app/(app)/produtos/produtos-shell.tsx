@@ -8,6 +8,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  BookOpen,
   FileText,
   ImageOff,
   Plus,
@@ -22,6 +23,7 @@ import { LIMITE_PRODUTOS_PDF } from "@/lib/utils/produto-envio";
 import { EditarProdutoDialog } from "@/app/(app)/produtos/editar-produto-dialog";
 import { NovoProdutoDialog } from "@/app/(app)/produtos/novo-produto-dialog";
 import { EnviarProdutoDialog } from "@/app/(app)/produtos/enviar-produto-dialog";
+import { CatalogoLinhaDialog } from "@/app/(app)/produtos/catalogo-linha-dialog";
 
 export type ProdutoVM = {
   id: string;
@@ -40,6 +42,10 @@ export type ProdutoVM = {
   markupPercentual: number | null;
   impostoPercentual: number | null;
   instalacaoCentavos: number | null;
+  noCatalogo: boolean;
+  ordemCatalogo: number | null;
+  /** Ids das fotos de aplicação, na ordem (2026-12-09). */
+  fotosAplicacao: string[];
 };
 
 /** Seleção de vários produtos pra mandar num PDF só (pedido de 2026-10-15). */
@@ -149,6 +155,7 @@ function CategoriaSection({
   onNovoProduto,
   onEditarProduto,
   onEnviarProduto,
+  onCatalogo,
   selecao,
 }: {
   categoria: string;
@@ -159,31 +166,44 @@ function CategoriaSection({
   onNovoProduto: () => void;
   onEditarProduto: (produto: ProdutoVM) => void;
   onEnviarProduto: (produto: ProdutoVM) => void;
+  onCatalogo: () => void;
   selecao: Selecao;
 }) {
   return (
     <div className={cn("overflow-hidden rounded-lg border", cor.border)}>
-      <button
-        type="button"
-        onClick={onToggle}
-        className={cn(
-          "flex w-full items-center justify-between px-4 py-2.5 text-left transition-colors",
-          cor.bg,
+      <div className={cn("flex items-center", cor.bg)}>
+        <button
+          type="button"
+          onClick={onToggle}
+          className="flex min-w-0 flex-1 items-center justify-between px-4 py-2.5 text-left transition-colors"
+        >
+          <span className="flex items-center gap-2 text-sm font-semibold">
+            <span className={cn("size-1.5 rounded-full", cor.dot)} />
+            {categoria}
+            <Badge variant="secondary" className="ml-1">
+              {produtos.length}
+            </Badge>
+          </span>
+          {aberta ? (
+            <ChevronDown className="size-4 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="size-4 text-muted-foreground" />
+          )}
+        </button>
+        {/* Catálogo em PDF da linha, com a escolha dos itens (2026-12-09). */}
+        {!selecao.ativa && produtos.some((p) => p.ativo) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={onCatalogo}
+            className="mr-2 h-7 shrink-0 px-2 text-xs"
+          >
+            <BookOpen className="size-3.5" />
+            Catálogo
+          </Button>
         )}
-      >
-        <span className="flex items-center gap-2 text-sm font-semibold">
-          <span className={cn("size-1.5 rounded-full", cor.dot)} />
-          {categoria}
-          <Badge variant="secondary" className="ml-1">
-            {produtos.length}
-          </Badge>
-        </span>
-        {aberta ? (
-          <ChevronDown className="size-4 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="size-4 text-muted-foreground" />
-        )}
-      </button>
+      </div>
       {aberta && (
         <div className="space-y-3 p-3">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
@@ -227,6 +247,9 @@ export function ProdutosShell({
   >(undefined);
   const [editando, setEditando] = useState<ProdutoVM | null>(null);
   const [enviando, setEnviando] = useState<ProdutoVM[]>([]);
+  // Linha com o catálogo aberto; o envio dele vai com o nome da linha.
+  const [catalogo, setCatalogo] = useState<string | null>(null);
+  const [catalogoNoEnvio, setCatalogoNoEnvio] = useState<string | null>(null);
   const [abertas, setAbertas] = useState<Set<string>>(new Set());
   const [selecionando, setSelecionando] = useState(false);
   // Na ordem em que foram marcados: é a ordem das páginas do PDF.
@@ -361,6 +384,7 @@ export function ProdutosShell({
               onNovoProduto={() => abrirNovo(categoria)}
               onEditarProduto={setEditando}
               onEnviarProduto={(p) => setEnviando([p])}
+              onCatalogo={() => setCatalogo(categoria)}
               selecao={selecao}
             />
           ))
@@ -416,10 +440,28 @@ export function ProdutosShell({
           setEditando(null);
         }}
       />
+      {catalogo && (
+        // A lista inteira da linha, sem o filtro da busca.
+        <CatalogoLinhaDialog
+          key={`catalogo-${catalogo}`}
+          categoria={catalogo}
+          produtos={produtos.filter((p) => p.categoria === catalogo)}
+          onOpenChange={(open) => !open && setCatalogo(null)}
+          onEnviar={(escolhidos) => {
+            setCatalogoNoEnvio(catalogo);
+            setEnviando(escolhidos);
+          }}
+        />
+      )}
       <EnviarProdutoDialog
         key={`enviar-${enviando.map((p) => p.id).join(",") || "fechado"}`}
         produtos={enviando}
-        onOpenChange={(open) => !open && setEnviando([])}
+        catalogo={catalogoNoEnvio}
+        onOpenChange={(open) => {
+          if (open) return;
+          setEnviando([]);
+          setCatalogoNoEnvio(null);
+        }}
       />
     </div>
   );

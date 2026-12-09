@@ -25,6 +25,7 @@ describe("filtro de login", () => {
     expect(exigeLogin("/api/marketing/videos")).toBe(false); // leitura do vídeo pelo agente
     expect(exigeLogin("/api/imagem/arte-video/abc")).toBe(false); // MP4 com a marca (montagem e Meta)
     expect(exigeLogin("/api/imagem/arte/abc")).toBe(false);
+    expect(exigeLogin("/api/imagem/produto-aplicacao/abc")).toBe(false); // foto de aplicação no PDF do catálogo
     expect(exigeLogin("/api/telegram/webhook")).toBe(false);
   });
 });

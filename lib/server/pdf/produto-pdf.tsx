@@ -20,6 +20,7 @@ import {
   nomeArquivoProduto,
 } from "@/lib/utils/produto-envio";
 import { carregarFotoProduto } from "@/lib/server/produto-cards";
+import { nomeArquivoCatalogo, tituloCatalogo } from "@/lib/utils/catalogo-linha";
 
 // Ficha do produto em PDF pra mandar pelo WhatsApp (pedido do Marcos de
 // 2026-10-14) — mesmo visual do PDF do orçamento (orcamento-pdf.tsx). Vários
@@ -28,6 +29,38 @@ import { carregarFotoProduto } from "@/lib/server/produto-cards";
 const LOGO = fs.readFileSync(
   path.join(process.cwd(), "public", "legaus-logo.png"),
 );
+
+// O logo original (PNG de 2203 px) entra inteiro de novo em cada página: o
+// catálogo dos Rotomoldados (89 páginas) dava 19 MB só de logo (2026-12-09).
+// Vai do tamanho em que aparece, como nas folhas de anexo do orçamento.
+let logoPequeno: Promise<Buffer> | null = null;
+const logoDasPaginas = () =>
+  (logoPequeno ??= sharp(LOGO)
+    .resize(280)
+    .flatten({ background: "#ffffff" })
+    .png({ palette: true })
+    .toBuffer());
+
+// A Vercel não devolve resposta maior que 4,5 MB, e o PDF sai pela rota (tela
+// e WhatsApp): com muitas fotos, refaz com elas mais leves.
+const LIMITE_PDF = 4.2 * 1024 * 1024;
+// Espaço da foto na página (A4 menos as margens e o respiro da caixa), em pt.
+const CAIXA_FOTO = { largura: 515, altura: 340 };
+type Nitidez = { escala: number; qualidade: number };
+const NITIDEZES: Nitidez[] = [
+  { escala: 2, qualidade: 82 },
+  { escala: 1.25, qualidade: 70 },
+  { escala: 1, qualidade: 55 },
+];
+
+// Fotos de aplicação (o piso instalado, o espaço pronto — 2026-12-09): uma
+// faixa abaixo da foto principal, dividida entre elas (até 3), recortadas
+// pra preencher o espaço.
+const LARGURA_CONTEUDO = 531;
+const ALTURA_APLICACAO = 118;
+const ESPACO_APLICACAO = 8;
+const larguraAplicacao = (quantas: number) =>
+  Math.floor((LARGURA_CONTEUDO - ESPACO_APLICACAO * (quantas - 1)) / quantas);
 
 const cores = {
   teal: "#00A99D",
@@ -72,6 +105,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   foto: { width: "100%", height: 340, objectFit: "contain" },
+  aplicacoesTitulo: {
+    marginTop: 10,
+    fontSize: 8,
+    color: cores.tealEscuro,
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+  },
+  aplicacoes: { marginTop: 4, flexDirection: "row", gap: ESPACO_APLICACAO },
+  aplicacao: { height: ALTURA_APLICACAO, borderRadius: 4 },
   precoBox: {
     marginTop: 14,
     flexDirection: "row",
@@ -118,23 +160,61 @@ type ProdutoPdfVM = {
   descricao: string | null;
   valorCentavos: number | null;
   foto: Buffer | null;
+  aplicacoes: Buffer[];
 };
+
+/**
+ * A descrição em parágrafos: as do site separam cada item da lista com uma
+ * linha em branco, que vira um respiro curto (ESPACO_PARAGRAFO) em vez de uma
+ * linha inteira — quase metade da altura nos Rotomoldados (2026-12-09).
+ */
+function paragrafos(descricao: string | null): string[] {
+  return (descricao ?? "")
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+const ESPACO_PARAGRAFO = 4;
+
+/**
+ * Altura da foto pra o produto caber numa página só: com a foto sempre de
+ * 340 pt, 59 dos 89 Rotomoldados passavam umas linhas da descrição pra uma
+ * página quase vazia (2026-12-09). Estimada pelo tamanho dos textos, com folga.
+ */
+function alturaDaFoto(produto: ProdutoPdfVM, mostrarPreco: boolean): number {
+  const linhas = (texto: string, porLinha: number) =>
+    texto.split("\n").reduce((soma, l) => soma + Math.max(1, Math.ceil(l.length / porLinha)), 0);
+  const partes = paragrafos(produto.descricao);
+  const alturaDescricao = partes.reduce((soma, p) => soma + 13.3 * linhas(p, 100), 0) + ESPACO_PARAGRAFO * Math.max(0, partes.length - 1);
+  const ocupado =
+    62 + // cabeçalho
+    18 + 24 * linhas(produto.nome, 42) + 14 + // nome e linha da categoria
+    30 + // respiro da caixa da foto
+    (produto.aplicacoes.length ? 24 + ALTURA_APLICACAO : 0) + // faixa das fotos de aplicação
+    (mostrarPreco ? 56 : 0) +
+    (partes.length ? 32 + alturaDescricao : 0) +
+    12; // folga
+  const livre = 842 - 32 - 48 - ocupado; // A4 menos as margens
+  return Math.max(170, Math.min(CAIXA_FOTO.altura, Math.floor(livre)));
+}
 
 function PaginaProduto({
   produto,
   ocultarValor,
   data,
+  logo,
 }: {
   produto: ProdutoPdfVM;
   ocultarValor: boolean;
   data: string;
+  logo: Buffer;
 }) {
   const mostrarPreco = !ocultarValor && produto.valorCentavos != null;
   return (
     <Page size="A4" style={styles.page}>
       <View style={styles.header}>
         {/* eslint-disable-next-line jsx-a11y/alt-text -- Image aqui é do @react-pdf/renderer (destino é PDF), não HTML img */}
-        <Image src={LOGO} style={styles.logo} />
+        <Image src={logo} style={styles.logo} />
         <View style={styles.empresaBloco}>
           <Text style={styles.empresaNome}>{EMPRESA.razaoSocial}</Text>
           <Text>CNPJ {EMPRESA.cnpj}</Text>
@@ -156,7 +236,26 @@ function PaginaProduto({
       {produto.foto && (
         <View style={styles.fotoBox}>
           {/* eslint-disable-next-line jsx-a11y/alt-text -- Image aqui é do @react-pdf/renderer (destino é PDF), não HTML img */}
-          <Image src={produto.foto} style={styles.foto} />
+          <Image
+            src={produto.foto}
+            style={[styles.foto, { height: alturaDaFoto(produto, mostrarPreco) }]}
+          />
+        </View>
+      )}
+
+      {produto.aplicacoes.length > 0 && (
+        <View>
+          <Text style={styles.aplicacoesTitulo}>Aplicação</Text>
+          <View style={styles.aplicacoes}>
+            {produto.aplicacoes.map((foto, i) => (
+              // eslint-disable-next-line jsx-a11y/alt-text -- Image aqui é do @react-pdf/renderer (destino é PDF), não HTML img
+              <Image
+                key={i}
+                src={foto}
+                style={[styles.aplicacao, { width: larguraAplicacao(produto.aplicacoes.length) }]}
+              />
+            ))}
+          </View>
         </View>
       )}
 
@@ -169,12 +268,17 @@ function PaginaProduto({
         </View>
       )}
 
-      {produto.descricao && (
+      {paragrafos(produto.descricao).length > 0 && (
         <View>
           <Text style={styles.descricaoTitulo}>Descrição</Text>
-          <Text style={styles.descricao}>
-            {produto.descricao.replace(/\n{3,}/g, "\n\n").trim()}
-          </Text>
+          {paragrafos(produto.descricao).map((p, i) => (
+            <Text
+              key={i}
+              style={[styles.descricao, { marginTop: i > 0 ? ESPACO_PARAGRAFO : 0 }]}
+            >
+              {p}
+            </Text>
+          ))}
         </View>
       )}
 
@@ -192,31 +296,70 @@ function PaginaProduto({
   );
 }
 
-// A foto vai como JPEG já carregado (upload ou URL do site antigo): o
-// @react-pdf só lê JPG/PNG e não deve buscar URL por conta própria.
-async function fotoParaPdf(produto: {
+type FotoDoProduto = {
+  nome: string;
   imagemBytes: Uint8Array | null;
   imagemUrl: string | null;
-}): Promise<Buffer | null> {
-  const original = await carregarFotoProduto(produto);
-  if (!original) return null;
+};
+
+// As fotos chegam já carregadas (upload ou URL do site antigo): o @react-pdf
+// só lê JPG/PNG e não deve buscar URL por conta própria. Com os 89 links de
+// uma vez, 38 vieram vazios na primeira medição (2026-12-09): agora vão 8 por
+// vez, com uma segunda tentativa.
+async function carregarFotos(produtos: FotoDoProduto[]): Promise<(Buffer | null)[]> {
+  const fotos: (Buffer | null)[] = produtos.map(() => null);
+  let proximo = 0;
+  async function baixar() {
+    while (proximo < produtos.length) {
+      const i = proximo++;
+      const p = produtos[i];
+      fotos[i] = (await carregarFotoProduto(p)) ?? (p.imagemUrl ? await carregarFotoProduto(p) : null);
+      if (!fotos[i] && (p.imagemUrl || p.imagemBytes)) console.warn(`[produto-pdf] foto não carregou: ${p.nome}`);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, produtos.length) }, baixar));
+  return fotos;
+}
+
+/** A foto do tamanho do espaço que ela ocupa na página, em JPEG. */
+function fotoParaPdf(original: Buffer | null, n: Nitidez): Promise<Buffer | null> {
+  if (!original) return Promise.resolve(null);
   return sharp(original)
     .rotate()
     .resize({
-      width: 1400,
-      height: 1400,
+      width: Math.round(CAIXA_FOTO.largura * n.escala),
+      height: Math.round(CAIXA_FOTO.altura * n.escala),
       fit: "inside",
       withoutEnlargement: true,
     })
-    .jpeg({ quality: 85 })
+    .jpeg({ quality: n.qualidade })
     .toBuffer()
     .catch(() => null);
 }
 
-/** Um PDF com os produtos na ordem pedida, um por página. */
+/** Foto de aplicação recortada pro pedaço da faixa que ela ocupa (1, 2 ou 3 na faixa). */
+async function aplicacoesParaPdf(originais: Uint8Array[], n: Nitidez): Promise<Buffer[]> {
+  const largura = larguraAplicacao(originais.length);
+  const fotos = await Promise.all(
+    originais.map((original) =>
+      sharp(Buffer.from(original))
+        .resize({
+          width: Math.round(largura * n.escala),
+          height: Math.round(ALTURA_APLICACAO * n.escala),
+          fit: "cover",
+        })
+        .jpeg({ quality: n.qualidade })
+        .toBuffer()
+        .catch(() => null),
+    ),
+  );
+  return fotos.flatMap((f) => (f ? [f] : []));
+}
+
+/** Um PDF com os produtos na ordem pedida, um por página; catalogo = a linha, que dá nome ao PDF. */
 export async function gerarPdfProdutos(
   produtoIds: string[],
-  opcoes?: { ocultarValor?: boolean },
+  opcoes?: { ocultarValor?: boolean; catalogo?: string | null },
 ): Promise<{ buffer: Buffer; nomeArquivo: string }> {
   const ids = [...new Set(produtoIds)];
   if (ids.length === 0) throw new Error("Nenhum produto escolhido.");
@@ -233,6 +376,7 @@ export async function gerarPdfProdutos(
       valorCentavos: true,
       imagemBytes: true,
       imagemUrl: true,
+      fotosAplicacao: { select: { bytes: true }, orderBy: { ordem: "asc" } },
     },
   });
   const porId = new Map(encontrados.map((p) => [p.id, p]));
@@ -241,41 +385,73 @@ export async function gerarPdfProdutos(
     .filter((p): p is NonNullable<typeof p> => Boolean(p));
   if (produtos.length === 0) throw new Error("Produto não encontrado.");
 
-  const fotos = await Promise.all(produtos.map(fotoParaPdf));
+  const [originais, logo] = await Promise.all([
+    carregarFotos(produtos),
+    logoDasPaginas(),
+  ]);
   const data = new Intl.DateTimeFormat("pt-BR", {
     timeZone: "America/Sao_Paulo",
   }).format(new Date());
   const ocultarValor = opcoes?.ocultarValor ?? false;
+  const catalogo = opcoes?.catalogo?.trim() || null;
 
-  const buffer = await renderToBuffer(
-    <Document
-      title={
-        produtos.length === 1
-          ? produtos[0].nome
-          : `${EMPRESA.nomeFantasia} — ${produtos.length} produtos`
-      }
-    >
-      {produtos.map((p, i) => (
-        <PaginaProduto
-          key={p.id}
-          produto={{
-            nome: p.nome,
-            codigo: p.codigo,
-            categoria: p.categoria,
-            descricao: p.descricao,
-            valorCentavos: p.valorCentavos,
-            foto: fotos[i],
-          }}
-          ocultarValor={ocultarValor}
-          data={data}
-        />
-      ))}
-    </Document>,
-  );
+  const montar = (fotos: (Buffer | null)[], aplicacoes: Buffer[][]) =>
+    renderToBuffer(
+      <Document
+        title={
+          catalogo
+            ? `${tituloCatalogo(catalogo)} — ${EMPRESA.nomeFantasia}`
+            : produtos.length === 1
+              ? produtos[0].nome
+              : `${EMPRESA.nomeFantasia} — ${produtos.length} produtos`
+        }
+      >
+        {produtos.map((p, i) => (
+          <PaginaProduto
+            key={p.id}
+            produto={{
+              nome: p.nome,
+              codigo: p.codigo,
+              categoria: p.categoria,
+              descricao: p.descricao,
+              valorCentavos: p.valorCentavos,
+              foto: fotos[i],
+              aplicacoes: aplicacoes[i],
+            }}
+            ocultarValor={ocultarValor}
+            data={data}
+            logo={logo}
+          />
+        ))}
+      </Document>,
+    );
+
+  // Escolhe a nitidez pelo peso das fotos já reduzidas (sem montar o PDF
+  // várias vezes); só remonta se o resultado ainda passar do limite.
+  const folgaPorPagina = logo.length + 8 * 1024;
+  let buffer: Buffer | null = null;
+  for (const [nivel, n] of NITIDEZES.entries()) {
+    const ultimo = nivel === NITIDEZES.length - 1;
+    const [fotos, aplicacoes] = await Promise.all([
+      Promise.all(originais.map((o) => fotoParaPdf(o, n))),
+      Promise.all(produtos.map((p) => aplicacoesParaPdf(p.fotosAplicacao.map((f) => f.bytes), n))),
+    ]);
+    const peso =
+      fotos.reduce((soma, f) => soma + (f?.length ?? 0), 0) +
+      aplicacoes.flat().reduce((soma, f) => soma + f.length, 0);
+    if (!ultimo && peso + produtos.length * folgaPorPagina > LIMITE_PDF) continue;
+    buffer = await montar(fotos, aplicacoes);
+    if (buffer.length <= LIMITE_PDF) break;
+  }
+  if (!buffer || buffer.length > LIMITE_PDF)
+    throw new Error(
+      "O PDF ficou grande demais — tire alguns produtos (ou mande em duas partes).",
+    );
   return {
     buffer,
-    nomeArquivo:
-      produtos.length === 1
+    nomeArquivo: catalogo
+      ? nomeArquivoCatalogo(catalogo)
+      : produtos.length === 1
         ? nomeArquivoProduto(produtos[0].nome, "PDF")
         : NOME_ARQUIVO_PRODUTOS,
   };

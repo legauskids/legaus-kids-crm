@@ -13,6 +13,7 @@ import {
   textoEnvioProdutos,
   type FormatoEnvioProduto,
 } from "@/lib/utils/produto-envio";
+import { nomeArquivoCatalogo } from "@/lib/utils/catalogo-linha";
 
 // Envio de um produto do catálogo pelo WhatsApp, em card ou PDF, direto da
 // tela de Produtos (pedido do Marcos de 2026-10-14). Entra na fila normal do
@@ -47,13 +48,17 @@ export async function enviarProdutoPorWhatsApp(input: {
   return { telefoneFormatado: telefoneLegivel(contato?.telefone ?? telefone), nome: contato?.nome ?? telefoneLegivel(telefone) };
 }
 
-/** Vários produtos num PDF só (um por página), pelo WhatsApp — pedido de 2026-10-15. */
+/**
+ * Vários produtos num PDF só (um por página), pelo WhatsApp — pedido de
+ * 2026-10-15. catalogo = a linha, quando é o catálogo dela (2026-12-09).
+ */
 export async function enviarProdutosPdfPorWhatsApp(input: {
   produtoIds: string[];
   telefone: string;
   ocultarValor: boolean;
   mensagem?: string | null;
   nomeContato?: string | null;
+  catalogo?: string | null;
 }): Promise<{ telefoneFormatado: string; nome: string; quantidade: number }> {
   const ids = [...new Set(input.produtoIds)];
   if (ids.length === 0) throw new Error("Escolha pelo menos um produto.");
@@ -68,11 +73,15 @@ export async function enviarProdutosPdfPorWhatsApp(input: {
   const conversa = await encontrarOuCriarConversaPorTelefone({ telefone, nomeContato: input.nomeContato ?? undefined });
   await registrarMensagem({
     conversaId: conversa.id,
-    texto: textoEnvioProdutos(produtos, input.mensagem),
+    texto: textoEnvioProdutos(produtos, input.mensagem, input.catalogo),
     direcao: "SAIDA",
     origem: "SISTEMA",
-    anexoUrl: `${URL_BASE}${caminhoArquivoProdutos(produtos.map((p) => p.id), input.ocultarValor)}`,
-    anexoNome: produtos.length === 1 ? nomeArquivoProduto(produtos[0].nome, "PDF") : NOME_ARQUIVO_PRODUTOS,
+    anexoUrl: `${URL_BASE}${caminhoArquivoProdutos(produtos.map((p) => p.id), input.ocultarValor, input.catalogo)}`,
+    anexoNome: input.catalogo
+      ? nomeArquivoCatalogo(input.catalogo)
+      : produtos.length === 1
+        ? nomeArquivoProduto(produtos[0].nome, "PDF")
+        : NOME_ARQUIVO_PRODUTOS,
     anexoMimetype: "application/pdf",
   });
   const contato = await prisma.contato.findUnique({ where: { id: conversa.contatoId }, select: { nome: true, telefone: true } });

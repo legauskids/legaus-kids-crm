@@ -32,12 +32,14 @@ export function caminhoArquivoProduto(produtoId: string, formato: FormatoEnvioPr
 }
 
 // Vários produtos num PDF só (pedido de 2026-10-15): um produto por página.
-export const LIMITE_PRODUTOS_PDF = 30;
+// Era 30; subiu pra caber a linha inteira no catálogo (Rotomoldados tem 89, 2026-12-09).
+export const LIMITE_PRODUTOS_PDF = 100;
 export const NOME_ARQUIVO_PRODUTOS = "produtos-legaus-kids.pdf";
 
-/** Texto padrão do PDF com vários produtos: quantos e os primeiros nomes. */
-export function textoEnvioProdutos(produtos: { nome: string }[], mensagem?: string | null): string {
+/** Texto padrão do PDF com vários produtos: quantos e os primeiros nomes (ou o nome do catálogo da linha). */
+export function textoEnvioProdutos(produtos: { nome: string }[], mensagem?: string | null, catalogo?: string | null): string {
   if (mensagem?.trim()) return mensagem.trim();
+  if (catalogo) return `Segue o catálogo *${catalogo}* da Legaus Kids, com ${produtos.length} ${produtos.length === 1 ? "produto" : "produtos"}.`;
   if (produtos.length === 1) return `Segue a ficha do produto *${produtos[0].nome}*.`;
   const nomes = produtos.slice(0, 5).map((p) => p.nome);
   const resto = produtos.length - nomes.length;
@@ -45,8 +47,8 @@ export function textoEnvioProdutos(produtos: { nome: string }[], mensagem?: stri
   return `Segue o PDF com ${produtos.length} produtos da Legaus Kids: ${lista}.`;
 }
 
-/** Rota do PDF com vários produtos (na ordem escolhida). */
-export function caminhoArquivoProdutos(produtoIds: string[], ocultarValor: boolean): string {
+/** Rota do PDF com vários produtos (na ordem escolhida); catalogo = a linha, que dá nome ao PDF. */
+export function caminhoArquivoProdutos(produtoIds: string[], ocultarValor: boolean, catalogo?: string | null): string {
   const ids = encodeURIComponent(produtoIds.join(","));
-  return `/api/pdf/produtos?ids=${ids}${ocultarValor ? "&ocultarValor=1" : ""}`;
+  return `/api/pdf/produtos?ids=${ids}${ocultarValor ? "&ocultarValor=1" : ""}${catalogo ? `&catalogo=${encodeURIComponent(catalogo)}` : ""}`;
 }
