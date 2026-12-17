@@ -6,17 +6,24 @@
 
 import {
   CORES_MARCA,
+  DIVISOES,
   MAX_TEXTOS_SOLTOS,
   TAMANHO_ARTE,
   alturaTitulo,
   comMaiuscula,
+  divisaoDaArte,
+  dividirFotos,
   limparTextoSolto,
+  outraFotoDoPost,
+  rotulosAntesDepois,
   seloNovo,
+  temRotulosAntesDepois,
   textoNovo,
   tituloNovo,
   type AlinhamentoTexto,
   type CorMarca,
   type DadosArte,
+  type DivisaoFotos,
   type ElementoArte,
   type ElementoLogo,
   type ElementoSelo,
@@ -267,6 +274,51 @@ function ajustarTexto(dados: DadosArte, formato: FormatoArte, a: AjusteArte): Re
   return { ok: true, dados: trocar(dados, atual.id, novo), feito: `texto ${i + 1}: ${mudancas.join(", ") || "sem mudança"}` };
 }
 
+const LUGARES: Record<DivisaoFotos, string[]> = { uma: ["inteira"], lado: ["esquerda", "direita"], empilhadas: ["em cima", "embaixo"] };
+const NOME_DIVISAO: Record<DivisaoFotos, string> = { uma: "1 foto", lado: "2 fotos lado a lado", empilhadas: "2 fotos empilhadas" };
+
+/** "2 fotos lado a lado (esquerda: foto 1, direita: foto 2)" */
+function descricaoDasFotos(dados: DadosArte, fotosPost: FotoParaAssistente[]): string {
+  const divisao = divisaoDaArte(dados);
+  const numero = (id: string) => fotosPost.findIndex((f) => f.id === id) + 1;
+  if (!divisao) return `${dados.fotos.length} foto(s): ${dados.fotos.map((f) => `foto ${numero(f.imagemId)}`).join(", ")}`;
+  return `${NOME_DIVISAO[divisao]} (${dados.fotos.map((f, i) => `${LUGARES[divisao][i]}: foto ${numero(f.imagemId)}`).join(", ")})`;
+}
+
+export type PedidoDivisao = { divisao: DivisaoFotos; fotos?: number[]; antesDepois?: boolean };
+
+/**
+ * Antes e depois (pedido do Marcos de 2026-12-17): divide a arte em 2 fotos
+ * lado a lado ou empilhadas, ou volta pra 1. fotos = números das fotos do
+ * post, na ordem (a primeira à esquerda ou em cima — o antes); o que faltar
+ * vem das fotos que já estão na arte e, depois, da próxima foto do post.
+ */
+export function dividirArte(dados: DadosArte, formato: FormatoArte, p: PedidoDivisao, fotosPost: FotoParaAssistente[]): Resultado {
+  if (!DIVISOES.includes(p.divisao)) return { ok: false, erro: "Divisão inválida (uma, lado ou empilhadas)." };
+  const precisa = p.divisao === "uma" ? 1 : 2;
+  const numeros = (p.fotos ?? []).filter((n) => Number.isInteger(n));
+  const fora = numeros.find((n) => !fotosPost[n - 1]);
+  if (fora !== undefined) return { ok: false, erro: `O post não tem a foto ${fora}.` };
+  const ids = [...new Set(numeros.map((n) => fotosPost[n - 1].id))].slice(0, precisa);
+  for (const f of dados.fotos) if (ids.length < precisa && !ids.includes(f.imagemId)) ids.push(f.imagemId);
+  const outra = ids.length < precisa ? outraFotoDoPost(ids[0], fotosPost) : null;
+  if (outra && !ids.includes(outra)) ids.push(outra);
+  if (ids.length < precisa) return { ok: false, erro: "O post tem 1 foto só — mande a outra foto pra montar o antes e depois." };
+  if (precisa > 1 && ids.some((id) => fotosPost.find((f) => f.id === id)?.video)) return { ok: false, erro: "Vídeo não entra em arte dividida — só fotos." };
+  let novo = dividirFotos(dados, formato, p.divisao, ids);
+  let rotulos = "";
+  if (precisa > 1 && p.antesDepois && !temRotulosAntesDepois(novo)) {
+    const com = rotulosAntesDepois(novo, formato);
+    if (com) {
+      novo = com;
+      rotulos = `; pôs os textos "Antes" (${LUGARES[p.divisao][0]}) e "Depois" (${LUGARES[p.divisao][1]})`;
+    } else rotulos = `; NÃO pôs "Antes" e "Depois": a arte já tem ${MAX_TEXTOS_SOLTOS} textos soltos`;
+  }
+  // ERA → FICOU, e não ANTES → AGORA: com os textos "Antes"/"Depois" no meio, o
+  // assistente entendia que já estava assim (teste de 17/12).
+  return { ok: true, dados: novo, feito: `fotos: ERA ${descricaoDasFotos(dados, fotosPost)} → FICOU ${descricaoDasFotos(novo, fotosPost)} (mudou agora)${rotulos}` };
+}
+
 /** Estado das artes em formato curto, pro Claude saber onde está cada coisa. */
 export function resumoDasArtes(artes: { ordem: number; formato: FormatoArte; dados: DadosArte }[], fotosPost: FotoParaAssistente[]) {
   const numeroDaFoto = (id: string) => fotosPost.findIndex((f) => f.id === id) + 1;
@@ -280,6 +332,7 @@ export function resumoDasArtes(artes: { ordem: number; formato: FormatoArte; dad
     return {
       arte: a.ordem + 1,
       tipo,
+      divisao: descricaoDasFotos(a.dados, fotosPost),
       fotos: a.dados.fotos.map((f, i) => ({ elemento: `foto${i + 1}`, fotoDoPost: numeroDaFoto(f.imagemId), caixa: f.box, fx: +f.fx.toFixed(2), fy: +f.fy.toFixed(2), zoom: +f.zoom.toFixed(2) })),
       titulo: titulo ? { x: titulo.x, y: titulo.y, escala: titulo.escala, linhas: titulo.linhas.map((l) => `${l.t} (${l.tam}px, ${l.cor})`) } : null,
       selos: a.dados.elementos

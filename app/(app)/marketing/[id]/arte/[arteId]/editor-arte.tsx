@@ -9,16 +9,20 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowLeftRight,
   Check,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Columns2,
   Crosshair,
   Expand,
   Loader2,
   Plus,
   RotateCcw,
+  Rows2,
   ScanSearch,
+  Square,
   Trash2,
   Type,
 } from "lucide-react";
@@ -43,18 +47,24 @@ import {
   comMaiuscula,
   contornoTitulo,
   coresSelo,
+  divisaoDaArte,
+  dividirFotos,
   enquadrarNoAlvo,
   iconeSeloSvg,
   limparTextoSolto,
   linhasDoTitulo,
   medidasSelo,
   medidasTexto,
+  outraFotoDoPost,
   recorteDaFoto,
+  rotulosAntesDepois,
   seloNovo,
+  temRotulosAntesDepois,
   textoNovo,
   zoomMinimo,
   type CorMarca,
   type DadosArte,
+  type DivisaoFotos,
   type ElementoArte,
   type ElementoLogo,
   type ElementoSelo,
@@ -140,6 +150,8 @@ function SeloPrevia({ e }: { e: ElementoSelo }) {
 
 const NOME_COR: Record<CorMarca, string> = { laranja: "Laranja", teal: "Verde-azulado", branco: "Branco", escuro: "Escuro", claro: "Creme" };
 const ALINHAR = { esquerda: { flex: "flex-start", texto: "left" }, centro: { flex: "center", texto: "center" }, direita: { flex: "flex-end", texto: "right" } } as const;
+/** Nome de cada foto da arte dividida (antes e depois, 2026-12-17). */
+const LUGARES: Record<DivisaoFotos, string[]> = { uma: [""], lado: ["da esquerda", "da direita"], empilhadas: ["de cima", "de baixo"] };
 
 /** Texto solto: as mesmas medidas do renderizador do servidor (noTexto). */
 function TextoPrevia({ e }: { e: ElementoTexto }) {
@@ -322,6 +334,39 @@ export function EditorArte(props: {
     setSelecao({ tipo: "elemento", id: novo.id });
   }
 
+  // Antes e depois (2026-12-17): a arte com 1 foto, 2 lado a lado ou 2 empilhadas.
+  const divisao = divisaoDaArte(dados);
+  const comVideo = dados.fotos.some((f) => fotoDoPost(f.imagemId).video);
+
+  function dividir(nova: DivisaoFotos) {
+    if (nova === divisao) return;
+    const ids = dados.fotos.map((f) => f.imagemId);
+    if (nova !== "uma" && ids.length < 2) {
+      const outra = outraFotoDoPost(ids[0], fotosPost);
+      if (!outra) {
+        toast.error("O post precisa de pelo menos 2 fotos pra dividir a arte.");
+        return;
+      }
+      ids.push(outra);
+    }
+    setDados(dividirFotos(dados, formato, nova, ids));
+    setSelecao({ tipo: "foto", i: 0 });
+  }
+
+  /** Troca as 2 fotos de lugar (cada uma leva o próprio enquadramento). */
+  function inverterFotos() {
+    setDados((d) => ({ ...d, fotos: d.fotos.map((f, i) => ({ ...d.fotos[d.fotos.length - 1 - i], box: f.box })) }));
+  }
+
+  function porAntesDepois() {
+    const novo = rotulosAntesDepois(dados, formato);
+    if (!novo) {
+      toast.error(`A arte já tem ${MAX_TEXTOS_SOLTOS} textos — tire um pra pôr “Antes” e “Depois”.`);
+      return;
+    }
+    setDados(novo);
+  }
+
   function salvar(depois?: () => void) {
     startTransition(async () => {
       const r = await salvarArteAction(arteId, dados);
@@ -486,7 +531,7 @@ export function EditorArte(props: {
               const minimo = Math.floor(zoomMinimo(fotoDoPost(f.imagemId), f.box) * 100) / 100;
               return (
                 <>
-                  <h2 className="text-sm font-semibold">Foto {dados.fotos.length > 1 ? i + 1 : ""}</h2>
+                  <h2 className="text-sm font-semibold">Foto {dados.fotos.length > 1 ? (divisao ? LUGARES[divisao][i] : i + 1) : ""}</h2>
                   <div className="space-y-1.5">
                     <Label>
                       Zoom ({f.zoom.toFixed(2)}×){f.zoom <= minimo + 0.005 ? " — foto inteira" : f.zoom < 1 ? " — com fundo desfocado" : ""}
@@ -748,6 +793,43 @@ export function EditorArte(props: {
               )}
             </div>
             <p className="text-xs text-muted-foreground">No máximo 3 informações por imagem (o título e 2 selos), mais até 3 textos soltos.</p>
+          </div>
+
+          <div className="space-y-3 rounded-xl border bg-card p-4">
+            <h2 className="text-sm font-semibold">Fotos da arte</h2>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ["uma", Square, "1 foto"],
+                  ["lado", Columns2, "Lado a lado"],
+                  ["empilhadas", Rows2, "Empilhadas"],
+                ] as const
+              ).map(([valor, Icone, nome]) => (
+                <Button key={valor} type="button" size="sm" variant={divisao === valor ? "default" : "outline"} disabled={comVideo && valor !== "uma"} onClick={() => dividir(valor)}>
+                  <Icone className="size-4" />
+                  {nome}
+                </Button>
+              ))}
+            </div>
+            {dados.fotos.length === 2 && (
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={inverterFotos}>
+                  <ArrowLeftRight className="size-4" />
+                  Inverter as fotos
+                </Button>
+                {!temRotulosAntesDepois(dados) && (
+                  <Button variant="outline" size="sm" onClick={porAntesDepois}>
+                    <Type className="size-4" />
+                    Pôr “Antes” e “Depois”
+                  </Button>
+                )}
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">
+              {comVideo
+                ? "Arte com vídeo fica com 1 foto só."
+                : "Antes e depois: a foto da esquerda (ou de cima) é o antes. Toque numa foto pra trocar qual entra ou ajustar o enquadramento."}
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-2">

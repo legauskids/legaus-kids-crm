@@ -368,17 +368,127 @@ const vertical = (f: FotoDoPost) => f.altura > f.largura * 1.05;
  */
 export const LOGO_REELS = { larg: 360, base: 1920 - 420 };
 
+/**
+ * Como as fotos dividem a arte: 1 foto inteira, 2 empilhadas (os slides do
+ * carrossel) ou 2 lado a lado (antes e depois, pedido do Marcos de
+ * 2026-12-17). As caixas são sempre estas: o editor e o assistente só trocam
+ * de uma divisão pra outra (sanitizarDadosArte confere).
+ */
+export type DivisaoFotos = "uma" | "lado" | "empilhadas";
+export const DIVISOES: DivisaoFotos[] = ["uma", "lado", "empilhadas"];
+
+export function caixasDaDivisao(w: number, h: number, divisao: DivisaoFotos): FotoArte["box"][] {
+  if (divisao === "uma") return [[BORDA, BORDA, w - BORDA, h - BORDA]];
+  if (divisao === "lado") {
+    const meia = Math.floor((w - 2 * BORDA - ESPACO_FOTOS) / 2);
+    return [
+      [BORDA, BORDA, BORDA + meia, h - BORDA],
+      [BORDA + meia + ESPACO_FOTOS, BORDA, w - BORDA, h - BORDA],
+    ];
+  }
+  const meia = Math.floor((h - 2 * BORDA - ESPACO_FOTOS) / 2);
+  return [
+    [BORDA, BORDA, w - BORDA, BORDA + meia],
+    [BORDA, BORDA + meia + ESPACO_FOTOS, w - BORDA, h - BORDA],
+  ];
+}
+
+const mesmaCaixa = (a: FotoArte["box"], b: unknown) => Array.isArray(b) && b.length === 4 && a.every((v, i) => b[i] === v);
+const mesmasCaixas = (a: FotoArte["box"][], b: unknown[]) => a.length === b.length && a.every((c, i) => mesmaCaixa(c, b[i]));
+
+/** A divisão das fotos da arte (null = caixas fora do padrão). */
+export function divisaoDaArte(dados: Pick<DadosArte, "w" | "h" | "fotos">): DivisaoFotos | null {
+  return DIVISOES.find((d) => mesmasCaixas(caixasDaDivisao(dados.w, dados.h, d), dados.fotos.map((f) => f.box))) ?? null;
+}
+
+/** A próxima foto do post depois desta (vídeo não), pra segunda foto de uma arte dividida. */
+export function outraFotoDoPost(atual: string, fotosPost: FotoDoPost[]): string | null {
+  const fotos = fotosPost.filter((f) => !f.video);
+  const i = fotos.findIndex((f) => f.id === atual);
+  const outra = fotos[(i + 1) % fotos.length];
+  return outra && outra.id !== atual ? outra.id : null;
+}
+
+/** Textos das artes de antes e depois: faixa branca e faixa laranja, nas cores dos selos. */
+const ROTULOS = [
+  { t: "Antes", cor: "teal", fundo: "branco" },
+  { t: "Depois", cor: "branco", fundo: "laranja" },
+] as const satisfies { t: string; cor: CorMarca; fundo: CorMarca }[];
+
+const ehRotulo = (e: ElementoArte, t?: string): e is ElementoTexto => e.tipo === "texto" && (t ? e.t === t : ROTULOS.some((r) => r.t === e.t));
+
+/**
+ * "Antes"/"Depois" numa foto: centralizado nela, perto do pé — acima da logo
+ * se a logo estiver na frente dessa foto, e fora da faixa dos botões no
+ * story. Um rótulo que já existe só muda de lugar (mantém cor e tamanho).
+ */
+function rotuloNaFoto(dados: DadosArte, formato: FormatoArte, box: FotoArte["box"], rotulo: (typeof ROTULOS)[number], existente?: ElementoTexto): ElementoTexto {
+  const margem = 24;
+  const base: ElementoTexto = existente ?? { id: `texto-${rotulo.t.toLowerCase()}`, tipo: "texto", x: 0, y: 0, larg: 0, t: rotulo.t, tam: TEXTO_PADRAO[formato].tam, cor: rotulo.cor, fonte: "titulo", alinhar: "centro", fundo: rotulo.fundo };
+  const novo = { ...base, x: box[0] + margem, larg: box[2] - box[0] - 2 * margem, alinhar: "centro" as const };
+  let limite = box[3] - margem;
+  if (formato === "STORY") limite = Math.min(limite, dados.h - MARGEM_STORY);
+  const logo = dados.elementos.find((e): e is ElementoLogo => e.tipo === "logo");
+  if (logo) {
+    const topo = logo.base - logo.larg * LOGO_PROPORCAO;
+    const naFrente = logo.cx - logo.larg / 2 < box[2] && logo.cx + logo.larg / 2 > box[0] && topo < limite && logo.base > box[1];
+    if (naFrente) limite = Math.min(limite, topo - margem);
+  }
+  return { ...novo, y: Math.round(Math.max(box[1] + margem, limite - alturaTextoEstimada(novo))) };
+}
+
+/**
+ * Põe (ou põe no lugar) "Antes" na 1ª foto e "Depois" na 2ª. Contam como
+ * textos soltos: se não cabem os dois (já tem 3 textos), devolve null.
+ */
+export function rotulosAntesDepois(dados: DadosArte, formato: FormatoArte): DadosArte | null {
+  if (dados.fotos.length !== 2) return null;
+  const outros = dados.elementos.filter((e) => e.tipo === "texto" && !ehRotulo(e));
+  if (outros.length + ROTULOS.length > MAX_TEXTOS_SOLTOS) return null;
+  const rotulos = ROTULOS.map((r, i) => rotuloNaFoto(dados, formato, dados.fotos[i].box, r, dados.elementos.find((e): e is ElementoTexto => ehRotulo(e, r.t))));
+  const resto = dados.elementos.filter((e) => !ehRotulo(e));
+  return { ...dados, elementos: [...resto.filter((e) => e.tipo !== "logo"), ...rotulos, ...resto.filter((e) => e.tipo === "logo")] };
+}
+
+/** A arte tem os textos "Antes" e "Depois"? */
+export function temRotulosAntesDepois(dados: DadosArte): boolean {
+  return ROTULOS.every((r) => dados.elementos.some((e) => ehRotulo(e, r.t)));
+}
+
+/**
+ * Divide a arte em 1 ou 2 fotos (editor e assistente): as fotos pedidas, na
+ * ordem — a primeira fica à esquerda (ou em cima): o antes. Cada foto leva o
+ * ponto focal e onde estão os brinquedos; o zoom volta a 1 se a caixa mudou.
+ * "Antes" e "Depois" que já estavam acompanham as fotos (e saem com 1 foto).
+ */
+export function dividirFotos(dados: DadosArte, formato: FormatoArte, divisao: DivisaoFotos, imagemIds: string[]): DadosArte {
+  const caixas = caixasDaDivisao(dados.w, dados.h, divisao);
+  if (imagemIds.length < caixas.length) throw new Error("Faltou foto pra dividir a arte.");
+  const fotos: FotoArte[] = caixas.map((box, i) => {
+    const antiga = dados.fotos.find((f) => f.imagemId === imagemIds[i]);
+    return {
+      imagemId: imagemIds[i],
+      box,
+      fx: antiga?.fx ?? 0.5,
+      fy: antiga?.fy ?? 0.5,
+      zoom: antiga && mesmaCaixa(antiga.box, box) ? antiga.zoom : 1,
+      ...(antiga?.alvo && { alvo: antiga.alvo }),
+    };
+  });
+  const nova = { ...dados, fotos };
+  if (fotos.length === 1) return { ...nova, elementos: nova.elementos.filter((e) => !ehRotulo(e)) };
+  return dados.elementos.some((e) => ehRotulo(e)) ? (rotulosAntesDepois(nova, formato) ?? nova) : nova;
+}
+
 function caixaInteira(formato: FormatoArte): [number, number, number, number] {
   const { w, h } = TAMANHO_ARTE[formato];
-  return [BORDA, BORDA, w - BORDA, h - BORDA];
+  return caixasDaDivisao(w, h, "uma")[0];
 }
 
 /** Slide com 2 fotos empilhadas (ou 1, se sobrar) e a logo menor. */
 function slide(fotos: FotoDoPost[]): DadosArte {
   const { w, h } = TAMANHO_ARTE.FEED;
-  const meia = Math.floor((h - 2 * BORDA - ESPACO_FOTOS) / 2);
-  const caixas: [number, number, number, number][] =
-    fotos.length === 1 ? [caixaInteira("FEED")] : [[BORDA, BORDA, w - BORDA, BORDA + meia], [BORDA, BORDA + meia + ESPACO_FOTOS, w - BORDA, h - BORDA]];
+  const caixas = caixasDaDivisao(w, h, fotos.length === 1 ? "uma" : "empilhadas");
   return {
     w,
     h,
@@ -531,10 +641,10 @@ const CORES_TITULO = ["teal", "laranja"] as const;
 
 /**
  * O que o editor manda salvar, conferido contra a arte guardada (etapa 2,
- * 2026-10-17): as caixas das fotos não mudam (só qual foto, ponto focal e
- * zoom), a logo só muda de tamanho e posição e nunca some, no máximo título
- * + 2 selos (3 informações), cores só da marca, textos com maiúscula e tudo
- * dentro da arte.
+ * 2026-10-17): as caixas das fotos só mudam pra outra divisão do padrão (1
+ * foto, 2 lado a lado, 2 empilhadas — desde 2026-12-17), a logo só muda de
+ * tamanho e posição e nunca some, no máximo título + 2 selos (3
+ * informações), cores só da marca, textos com maiúscula e tudo dentro da arte.
  */
 export function sanitizarDadosArte(
   guardada: DadosArte,
@@ -546,22 +656,34 @@ export function sanitizarDadosArte(
   videosDoPost: string[] = [],
 ): DadosArte {
   const { w, h } = guardada;
-  const fotos: FotoArte[] = guardada.fotos.map((g, i) => {
-    const e = enviada.fotos?.[i];
-    const aceita = (id: string) => imagensDoPost.includes(id) && (guardada.fotos.length === 1 || !videosDoPost.includes(id));
-    const imagemId = e && aceita(e.imagemId) ? e.imagemId : g.imagemId;
-    const alvo = alvosDoServidor?.get(imagemId) ?? (imagemId === g.imagemId ? g.alvo : undefined);
-    return {
-      imagemId,
-      box: g.box,
-      fx: limitar(e?.fx ?? g.fx, 0, 1),
-      fy: limitar(e?.fy ?? g.fy, 0, 1),
-      // Abaixo de 1 a foto diminui até caber inteira (recorteDaFoto não deixa passar disso).
-      zoom: limitar(e?.zoom ?? g.zoom, 0.1, 4),
-      // Onde estão os brinquedos é da foto: só vale enquanto for a mesma foto.
-      ...(alvo ? { alvo } : {}),
-    };
-  });
+  const enviadas = Array.isArray(enviada.fotos) ? enviada.fotos : [];
+  const caixasGuardadas = guardada.fotos.map((g) => g.box);
+  const divisao = DIVISOES.find((d) => mesmasCaixas(caixasDaDivisao(w, h, d), enviadas.map((f) => f?.box)));
+  /** As fotos nessas caixas; null se faltar foto que sirva (aí fica a divisão guardada). */
+  const fotosNas = (caixas: FotoArte["box"][]): FotoArte[] | null => {
+    const daGuardada = mesmasCaixas(caixasGuardadas, caixas);
+    // Vídeo só entra em arte de uma foto só (não divide a arte).
+    const aceita = (id: unknown): id is string => typeof id === "string" && imagensDoPost.includes(id) && (caixas.length === 1 || !videosDoPost.includes(id));
+    const fotos = caixas.map((box, i): FotoArte | null => {
+      const e = enviadas[i];
+      const g = guardada.fotos[i];
+      const imagemId = aceita(e?.imagemId) ? e.imagemId : g && (daGuardada || aceita(g.imagemId)) ? g.imagemId : null;
+      if (!imagemId) return null;
+      // Onde estão os brinquedos é da foto (vale em qualquer caixa); o que vem do navegador não vale.
+      const alvo = alvosDoServidor?.get(imagemId) ?? guardada.fotos.find((x) => x.imagemId === imagemId && x.alvo)?.alvo;
+      return {
+        imagemId,
+        box,
+        fx: limitar(e?.fx ?? g?.fx ?? 0.5, 0, 1),
+        fy: limitar(e?.fy ?? g?.fy ?? 0.5, 0, 1),
+        // Abaixo de 1 a foto diminui até caber inteira (recorteDaFoto não deixa passar disso).
+        zoom: limitar(e?.zoom ?? g?.zoom ?? 1, 0.1, 4),
+        ...(alvo ? { alvo } : {}),
+      };
+    });
+    return fotos.every((f) => f !== null) ? (fotos as FotoArte[]) : null;
+  };
+  const fotos = (divisao && fotosNas(caixasDaDivisao(w, h, divisao))) || fotosNas(caixasGuardadas) || guardada.fotos;
 
   const enviados = Array.isArray(enviada.elementos) ? enviada.elementos : [];
   const elementos: ElementoArte[] = [];

@@ -19,8 +19,8 @@ import {
 import { editarFotosEmSegundoPlano, podeEditarFotoComIA } from "@/lib/server/marketing-edicao";
 import { ajustarVideoDoPost } from "@/lib/server/postagem-video";
 import { DURACAO_MAXIMA_S, textoDoTrecho, trechoDoVideo } from "@/lib/utils/postagem-video";
-import { afirmaQueFez, aplicarAjuste, respostaHonesta, resumoDasArtes, type AjusteArte, type FotoParaAssistente } from "@/lib/utils/marketing-agente";
-import { ROTULO_CONTEUDO, type DadosArte, type FormatoArte } from "@/lib/utils/postagem-arte";
+import { afirmaQueFez, aplicarAjuste, dividirArte, respostaHonesta, resumoDasArtes, type AjusteArte, type FotoParaAssistente } from "@/lib/utils/marketing-agente";
+import { ROTULO_CONTEUDO, type DadosArte, type DivisaoFotos, type FormatoArte } from "@/lib/utils/postagem-arte";
 
 // Assistente do Marketing (pedido do Marcos de 2026-10-20): o Claude dentro
 // de cada post — conversa, OLHA as artes (imagens desenhadas pelo servidor)
@@ -65,7 +65,7 @@ Coordenadas, em pixels da arte (feed 1080×1350, story 1080×1920): x da esquerd
 
 Como trabalhar:
 - Só mude alguma coisa quando o Marcos pedir uma mudança. Se ele só perguntar ou pedir opinião ("o que acha?", "está bom?", "me diz se..."), olhe, responda e sugira — sem alterar nada; ele decide.
-- O estado das artes vem no fim destas instruções (já com o que você mudou nesta conversa), e cada ajustar_arte diz o ANTES → DEPOIS de cada mudança: é isso que aconteceu, o ajuste foi aplicado. Conte ao Marcos com base nesse antes → depois. Nunca repita um ajuste achando que "não pegou", e não conclua pela imagem se algo se moveu — a imagem pequena engana; ela serve pra ver composição, corte e sobreposição.
+- O estado das artes vem no fim destas instruções (já com o que você mudou nesta conversa), e cada ajustar_arte diz o ANTES → DEPOIS de cada mudança (dividir_fotos diz ERA → FICOU): é isso que aconteceu, o ajuste foi aplicado. Conte ao Marcos com base nesse antes → depois. Nunca repita um ajuste achando que "não pegou", e não conclua pela imagem se algo se moveu — a imagem pequena engana; ela serve pra ver composição, corte e sobreposição.
 - Medida pedida é medida aplicada: "desce uns 100 px" = dy 100, uma vez. Não aumente nem acrescente por conta própria.
 - Título e selos são um bloco: mover ou aumentar o título já leva os selos de baixo junto, mantendo o espaço. Não mova os selos separadamente depois disso (só com soTitulo:true o título anda sozinho).
 - Antes de opinar sobre composição (título em cima do brinquedo, foto mal enquadrada, logo pequena), use ver_artes pra OLHAR. Depois de ajustar, olhe pra conferir só se algo pode ter ficado cortado ou sobreposto; se ficou, avise e sugira — não saia mexendo além do pedido.
@@ -74,6 +74,7 @@ Como trabalhar:
 - Brinquedo cortado, "diminui a foto pra caber", "mostra o brinquedo inteiro", "centraliza no brinquedo": enquadrar_brinquedos (ele acha os brinquedos na foto e ajusta ponto focal e zoom — não chute fx/zoom no olho). Depois, olhe com ver_artes.
 - Edição de foto (só se o Marcos pediu): editar_foto_ia com as fotos e o pedido dele, específico ("trocar a terra em volta dos brinquedos por grama igual à do gramado"). Leva 1 a 2 minutos e roda em segundo plano: diga que começou e que o aviso chega no Telegram — nunca diga que já ficou pronta. "Volta a foto ao original"/"desfaz a edição": restaurar_foto.
 - Texto solto ("escreve 'Agende sua visita' no story", "põe uma frase em cima da foto"): ajustar_arte com elemento texto1 (texto2, texto3 pros seguintes); o que não existe é criado com o texto, numa posição padrão acima da logo, em faixa laranja com letra branca e a fonte do título. Use o texto que o Marcos ditou, palavra por palavra (só acerte a ortografia e a maiúscula do começo); não invente frase. Ele pode pedir cor da letra e da faixa (cores da marca; fundo "nenhum" = sem faixa, com sombra), fonte ("titulo" ou "texto", a dos selos), tamanho, alinhamento, largura e posição; "\\n" no texto quebra a linha. Depois de pôr, olhe com ver_artes se não cobriu o brinquedo, o título ou a logo.
+- Antes e depois, ou 2 fotos na mesma arte ("lado a lado", "uma em cima da outra"), ou voltar pra 1 foto só: dividir_fotos. Passe as fotos na ordem que o Marcos disse: a primeira é o antes e fica à esquerda (ou em cima). Pra antes e depois, use antesDepois true (põe os textos "Antes" e "Depois", que contam como textos soltos), a não ser que ele não queira. Cada foto continua ajustável com ajustar_arte (foto1, foto2). Depois, olhe com ver_artes.
 - refazer_artes volta TODAS as artes ao padrão e apaga os ajustes feitos (no editor ou por você) — só quando o Marcos pedir pra recomeçar ou trocar os textos de todas.
 - Legenda: gancho → o que foi entregue (só fatos) → chamada "Chama no WhatsApp!" → 4 a 6 hashtags, sempre com #LegausKids #BrincadeiraLevadaASerio. Tom alegre, frases curtas, no máximo 1 ou 2 emojis. Use alterar_legenda com o texto pronto. Story não tem legenda.
 - Slides do carrossel com 1 foto cada ou 2 empilhadas: organizar_slides (a capa e o story ficam como estão).
@@ -142,6 +143,21 @@ const FERRAMENTAS: Anthropic.Tool[] = [
         },
       },
       required: ["artes", "ajustes"],
+    },
+  },
+  {
+    name: "dividir_fotos",
+    description:
+      "Antes e depois: divide a arte em 2 fotos lado a lado (divisao lado) ou empilhadas (empilhadas), ou volta pra 1 foto só (uma). fotos = números das fotos do post, na ordem: a primeira fica à esquerda (ou em cima) — o antes —, a segunda à direita (ou embaixo) — o depois. antesDepois true põe os textos \"Antes\" e \"Depois\" em cada foto. Vídeo não entra em arte dividida.",
+    input_schema: {
+      type: "object",
+      properties: {
+        artes: { type: "array", items: { type: "integer" }, description: "Números das artes" },
+        divisao: { type: "string", enum: ["lado", "empilhadas", "uma"] },
+        fotos: { type: "array", items: { type: "integer" }, description: "Números das fotos do post, na ordem (antes, depois)" },
+        antesDepois: { type: "boolean", description: "Põe os textos \"Antes\" e \"Depois\" (contam como textos soltos)" },
+      },
+      required: ["artes", "divisao"],
     },
   },
   {
@@ -254,6 +270,10 @@ function contexto(estado: Estado): string {
     `Artes (estado atual): ${JSON.stringify(resumoDasArtes(artes, fotosDo(estado)))}`,
     SO_STORY.includes(estado.conteudo) ? "Só story: sem legenda." : `Legenda atual:\n${estado.legenda || "(vazia)"}`,
   ].join("\n\n");
+}
+
+function estadoDasArtes(estado: Estado): string {
+  return JSON.stringify(resumoDasArtes(estado.artes.map((a) => ({ ordem: a.ordem, formato: a.formato as FormatoArte, dados: a.dados as unknown as DadosArte })), fotosDo(estado)));
 }
 
 async function miniatura(buffer: Buffer, largura: number): Promise<string> {
@@ -384,7 +404,29 @@ async function executar(
       linhas.push(`Arte ${n}: ${feitos.join("; ")}.`);
     }
     if (mudou) estado.atual = await carregarEstado(postagemId);
-    return { conteudo: `${linhas.join("\n")}\nEstado novo: ${JSON.stringify(resumoDasArtes(estado.atual.artes.map((a) => ({ ordem: a.ordem, formato: a.formato as FormatoArte, dados: a.dados as unknown as DadosArte })), fotosDo(estado.atual)))}`, mudou, feitos: mudancas };
+    return { conteudo: `${linhas.join("\n")}\nEstado novo: ${estadoDasArtes(estado.atual)}`, mudou, feitos: mudancas };
+  }
+  if (nome === "dividir_fotos") {
+    const linhas: string[] = [];
+    const mudancas: string[] = [];
+    for (const n of (entrada.artes as number[]) ?? []) {
+      const arte = e.artes[n - 1];
+      if (!arte) {
+        linhas.push(`Arte ${n}: não existe.`);
+        continue;
+      }
+      const pedido = { divisao: entrada.divisao as DivisaoFotos, fotos: entrada.fotos as number[] | undefined, antesDepois: entrada.antesDepois === true };
+      const r = dividirArte(arte.dados as unknown as DadosArte, arte.formato as FormatoArte, pedido, fotosDo(e));
+      if (!r.ok) {
+        linhas.push(`Arte ${n}: não deu (${r.erro}).`);
+        continue;
+      }
+      await salvarDadosArte(arte.id, r.dados);
+      mudancas.push(`Arte ${n}: ${r.feito}`);
+      linhas.push(`Arte ${n}: ${r.feito}.`);
+    }
+    if (mudancas.length) estado.atual = await carregarEstado(postagemId);
+    return { conteudo: `${linhas.join("\n") || "Nenhuma arte pedida."}\nEstado novo: ${estadoDasArtes(estado.atual)}`, mudou: mudancas.length > 0, feitos: mudancas };
   }
   if (nome === "alterar_legenda") {
     if (SO_STORY.includes(e.conteudo)) return { conteudo: "Esse post é só story — não tem legenda.", mudou: false };
