@@ -4,6 +4,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { ImageResponse } from "next/og";
 import {
+  ALTURA_LINHA_TEXTO,
   CORES_MARCA,
   DESLOCAMENTO_LETRA_TITULO,
   LOGO_PROPORCAO,
@@ -14,10 +15,12 @@ import {
   iconeSeloSvg,
   linhasDoTitulo,
   medidasSelo,
+  medidasTexto,
   recorteDaFoto,
   type DadosArte,
   type ElementoLogo,
   type ElementoSelo,
+  type ElementoTexto,
   type ElementoTitulo,
   type FotoArte,
 } from "@/lib/utils/postagem-arte";
@@ -141,6 +144,50 @@ function noSelo(e: ElementoSelo): No {
   });
 }
 
+const ALINHAMENTO = { esquerda: { flex: "flex-start", texto: "left" }, centro: { flex: "center", texto: "center" }, direita: { flex: "flex-end", texto: "right" } } as const;
+
+/**
+ * Texto solto (2026-12-17): a caixa tem a largura do elemento e a faixa
+ * (quando tem fundo) abraça o texto, alinhada dentro dela. Sem faixa, sombra
+ * pra ler em cima da foto.
+ */
+function noTexto(e: ElementoTexto): No {
+  const m = medidasTexto(e);
+  const alinhar = ALINHAMENTO[e.alinhar] ?? ALINHAMENTO.centro;
+  return no("div", e.id, {
+    style: { position: "absolute", left: e.x, top: e.y, width: e.larg, display: "flex", justifyContent: alinhar.flex },
+    children: [
+      no("div", "faixa", {
+        style: {
+          display: "flex",
+          maxWidth: e.larg,
+          paddingTop: m.margemV,
+          paddingBottom: m.margemV,
+          paddingLeft: m.margemH,
+          paddingRight: m.margemH,
+          borderRadius: m.raio,
+          ...(e.fundo ? { background: CORES_MARCA[e.fundo], boxShadow: "0px 10px 12px rgba(0,0,0,0.27)" } : {}),
+        },
+        children: [
+          no("div", "texto", {
+            style: {
+              display: "flex",
+              fontFamily: e.fonte === "texto" ? "Nunito" : "Baloo2",
+              fontSize: e.tam,
+              lineHeight: ALTURA_LINHA_TEXTO,
+              color: CORES_MARCA[e.cor],
+              textAlign: alinhar.texto,
+              whiteSpace: "pre-wrap",
+              ...(e.fundo ? {} : { textShadow: "0px 4px 14px rgba(0,0,0,0.55)" }),
+            },
+            children: e.t,
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
 function noLogo(e: ElementoLogo, logo: string): No {
   const altura = Math.round(e.larg * LOGO_PROPORCAO);
   return no("img", e.id, { src: logo, width: e.larg, height: altura, style: { position: "absolute", left: Math.round(e.cx - e.larg / 2), top: Math.round(e.base - altura) } });
@@ -173,7 +220,7 @@ async function desenhar(dados: DadosArte, fotos: Map<string, Buffer>, buraco?: s
       return no("img", `foto${i}`, { src: dataUri(recorte, "image/jpeg"), width: x1 - x0, height: y1 - y0, style: estilo });
     }),
   );
-  const nosElementos = dados.elementos.map((e) => (e.tipo === "titulo" ? noTitulo(e) : e.tipo === "selo" ? noSelo(e) : noLogo(e, logo)));
+  const nosElementos = dados.elementos.map((e) => (e.tipo === "titulo" ? noTitulo(e) : e.tipo === "selo" ? noSelo(e) : e.tipo === "texto" ? noTexto(e) : noLogo(e, logo)));
 
   const resposta = new ImageResponse(
     no("div", null as unknown as string, {

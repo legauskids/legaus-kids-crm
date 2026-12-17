@@ -5,8 +5,9 @@
 // lib/server/postagem-render.ts — um renderizador só, no servidor.
 //
 // Regras da marca que valem aqui: só as cores da marca; logo só muda de
-// tamanho e posição; no máximo 3 informações por imagem (título + 2 selos);
-// títulos e selos começam com maiúscula; no story nada importante nos 250 px
+// tamanho e posição; no máximo 3 informações por imagem (título + 2 selos) —
+// fora os textos soltos, até 3, pedidos pelo Marcos em 2026-12-17; títulos,
+// selos e textos começam com maiúscula; no story nada importante nos 250 px
 // de cima nem de baixo.
 
 export const CORES_MARCA = {
@@ -45,7 +46,30 @@ export type ElementoSelo = { id: string; tipo: "selo"; x: number; y: number; t: 
 export type SeloPedido = string | { t: string; icone?: IconeSelo };
 /** Logo: centro horizontal (cx), borda de baixo (base) e largura. Só tamanho e posição mudam. */
 export type ElementoLogo = { id: string; tipo: "logo"; cx: number; base: number; larg: number };
-export type ElementoArte = ElementoTitulo | ElementoSelo | ElementoLogo;
+/** Fonte do texto solto: a do título (Baloo 2) ou a dos selos (Nunito). */
+export type FonteTexto = "titulo" | "texto";
+export type AlinhamentoTexto = "esquerda" | "centro" | "direita";
+/**
+ * Texto solto (pedido do Marcos de 2026-12-17: "textos soltos sobre as
+ * imagens, principalmente em story"): uma frase livre em qualquer lugar da
+ * arte. x, y = canto de cima à esquerda da caixa; larg = largura da caixa
+ * (o texto quebra nela e se alinha dentro dela). fundo = faixa com cor da
+ * marca atrás do texto; sem fundo, o texto leva sombra pra ler sobre a foto.
+ */
+export type ElementoTexto = {
+  id: string;
+  tipo: "texto";
+  x: number;
+  y: number;
+  larg: number;
+  t: string;
+  tam: number;
+  cor: CorMarca;
+  fonte: FonteTexto;
+  alinhar: AlinhamentoTexto;
+  fundo?: CorMarca;
+};
+export type ElementoArte = ElementoTitulo | ElementoSelo | ElementoLogo | ElementoTexto;
 
 /** Onde estão os brinquedos na foto: caixa [x0, y0, x1, y1] de 0 a 1 (lib/server/enquadramento.ts). */
 export type AlvoFoto = [number, number, number, number];
@@ -108,6 +132,38 @@ export const DESLOCAMENTO_LETRA_TITULO = 0.31;
 export function medidasSelo(tam: number) {
   const h = alturaSelo(tam);
   return { h, raioIcone: Math.round(h * 0.28), espaco: Math.round(tam * 0.45), margem: Math.round(tam * 0.75) };
+}
+
+/** Textos soltos por arte, caracteres e linhas de cada um. */
+export const MAX_TEXTOS_SOLTOS = 3;
+export const TEXTO_SOLTO_MAX = 160;
+const MAX_LINHAS_TEXTO = 4;
+/** Altura da linha do texto solto, em proporção do tamanho da letra. */
+export const ALTURA_LINHA_TEXTO = 1.2;
+
+/** Faixa do texto solto: margens e cantos (sem fundo, nada). */
+export function medidasTexto(e: Pick<ElementoTexto, "tam" | "fundo">) {
+  return e.fundo ? { margemV: Math.round(e.tam * 0.32), margemH: Math.round(e.tam * 0.55), raio: Math.round(e.tam * 0.45) } : { margemV: 0, margemH: 0, raio: 0 };
+}
+
+/** Altura aproximada do texto solto (pra avisar da margem do story e empilhar textos novos). */
+export function alturaTextoEstimada(e: Pick<ElementoTexto, "t" | "tam" | "larg" | "fonte" | "fundo">): number {
+  const m = medidasTexto(e);
+  const porCaractere = e.tam * (e.fonte === "titulo" ? 0.56 : 0.6);
+  const util = Math.max(e.larg - 2 * m.margemH, porCaractere);
+  const linhas = e.t.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * porCaractere) / util)), 0);
+  return Math.round(linhas * e.tam * ALTURA_LINHA_TEXTO + 2 * m.margemV);
+}
+
+/** Texto solto limpo: até 4 linhas e 160 caracteres, espaços arrumados e maiúscula no começo. */
+export function limparTextoSolto(texto: string): string {
+  const linhas = String(texto ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, MAX_LINHAS_TEXTO);
+  return comMaiuscula(linhas.join("\n").slice(0, TEXTO_SOLTO_MAX));
 }
 
 /** Altura ÷ largura da logo original (public/legaus-logo.png, 2203 × 1404). */
@@ -464,6 +520,8 @@ export function textosPadrao(conteudo: ConteudoPostagem, produto: string, preco?
   }
 }
 
+const corDaMarca = (v: unknown): CorMarca | undefined => (typeof v === "string" && v in CORES_MARCA ? (v as CorMarca) : undefined);
+
 const limitar = (v: unknown, min: number, max: number) => {
   const n = Number(v);
   return Math.min(Math.max(Number.isFinite(n) ? n : min, min), max);
@@ -538,6 +596,31 @@ export function sanitizarDadosArte(
         ...(s.icone === "local" && { icone: "local" as const }),
       });
     });
+  enviados
+    .filter((x): x is ElementoTexto => x?.tipo === "texto")
+    .map((t) => ({ ...t, t: limparTextoSolto(String(t.t ?? "")) }))
+    .filter((t) => t.t)
+    .slice(0, MAX_TEXTOS_SOLTOS)
+    .forEach((t, i) => {
+      const larg = Math.round(limitar(t.larg, 200, w - 2 * BORDA));
+      const fundo = corDaMarca(t.fundo);
+      let cor = corDaMarca(t.cor) ?? "branco";
+      // Letra da cor da faixa sumiria.
+      if (fundo === cor) cor = fundo === "branco" || fundo === "claro" ? "escuro" : "branco";
+      elementos.push({
+        id: `texto${i + 1}`,
+        tipo: "texto",
+        x: Math.round(limitar(t.x, 0, w - larg)),
+        y: Math.round(limitar(t.y, 0, h - 40)),
+        larg,
+        t: t.t,
+        tam: Math.round(limitar(t.tam, 24, 120)),
+        cor,
+        fonte: t.fonte === "texto" ? "texto" : "titulo",
+        alinhar: t.alinhar === "esquerda" || t.alinhar === "direita" ? t.alinhar : "centro",
+        ...(fundo && { fundo }),
+      });
+    });
   const logo = enviados.find((x): x is ElementoLogo => x?.tipo === "logo") ?? guardada.elementos.find((x): x is ElementoLogo => x.tipo === "logo");
   if (logo) {
     const larg = Math.round(limitar(logo.larg, 120, 640));
@@ -577,6 +660,40 @@ export function seloNovo(dados: DadosArte, formato: FormatoArte, texto?: string,
     estilo: selos.some((s) => s.estilo === "laranja") ? "branco" : "laranja",
     ...(icone === "local" && { icone }),
   };
+}
+
+const TEXTO_PADRAO: Record<FormatoArte, { y: number; tam: number }> = { FEED: { y: 880, tam: 52 }, STORY: { y: 1180, tam: 60 } };
+
+/**
+ * Texto solto novo (editor ou assistente): faixa laranja com letra branca na
+ * fonte do título, centralizado. O primeiro vai no meio de baixo da arte
+ * (acima da logo); os outros, logo abaixo do último ou, se não couber antes
+ * da logo (ou da faixa dos botões do story), acima do primeiro.
+ */
+export function textoNovo(dados: DadosArte, formato: FormatoArte, texto?: string): ElementoTexto {
+  const textos = dados.elementos.filter((e): e is ElementoTexto => e.tipo === "texto");
+  const p = TEXTO_PADRAO[formato];
+  const novo: ElementoTexto = {
+    id: `texto${textos.length + 1}`,
+    tipo: "texto",
+    x: X_TEXTOS,
+    y: p.y,
+    larg: dados.w - 2 * X_TEXTOS,
+    t: limparTextoSolto(texto ?? "") || "Seu texto aqui",
+    tam: p.tam,
+    cor: "branco",
+    fonte: "titulo",
+    alinhar: "centro",
+    fundo: "laranja",
+  };
+  if (!textos.length) return novo;
+  const logo = dados.elementos.find((e): e is ElementoLogo => e.tipo === "logo");
+  const limite = Math.min(logo ? logo.base - logo.larg * LOGO_PROPORCAO - 24 : dados.h, formato === "STORY" ? dados.h - MARGEM_STORY : dados.h - BORDA);
+  const ultimo = textos.at(-1)!;
+  const abaixo = ultimo.y + alturaTextoEstimada(ultimo) + 20;
+  const altura = alturaTextoEstimada(novo);
+  const y = abaixo + altura <= limite ? abaixo : Math.min(...textos.map((t) => t.y)) - altura - 20;
+  return { ...novo, y: Math.round(Math.max(0, y)) };
 }
 
 /** Título padrão de uma arte que não tinha (ex.: slide), na posição do padrão. */

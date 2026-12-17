@@ -4,33 +4,61 @@ import { useEffect, useRef, useState, useTransition, type PointerEvent as Pointe
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Clapperboard, Crosshair, Expand, Loader2, Plus, RotateCcw, ScanSearch, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Crosshair,
+  Expand,
+  Loader2,
+  Plus,
+  RotateCcw,
+  ScanSearch,
+  Trash2,
+  Type,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { alvoDaFotoAction, salvarArteAction } from "@/app/(app)/marketing/actions";
 import {
+  ALTURA_LINHA_TEXTO,
+  BORDA,
   CORES_MARCA,
   DESFOQUE_FUNDO,
   DESLOCAMENTO_LETRA_TITULO,
   LOGO_PROPORCAO,
   MARGEM_STORY,
+  MAX_TEXTOS_SOLTOS,
   RAIO_FOTO,
+  TEXTO_SOLTO_MAX,
+  alturaTextoEstimada,
   areaSeguraDaFoto,
   comMaiuscula,
   contornoTitulo,
   coresSelo,
   enquadrarNoAlvo,
   iconeSeloSvg,
+  limparTextoSolto,
   linhasDoTitulo,
   medidasSelo,
+  medidasTexto,
   recorteDaFoto,
   seloNovo,
+  textoNovo,
   zoomMinimo,
+  type CorMarca,
   type DadosArte,
   type ElementoArte,
   type ElementoLogo,
   type ElementoSelo,
+  type ElementoTexto,
   type ElementoTitulo,
   type FormatoArte,
 } from "@/lib/utils/postagem-arte";
@@ -110,6 +138,70 @@ function SeloPrevia({ e }: { e: ElementoSelo }) {
   );
 }
 
+const NOME_COR: Record<CorMarca, string> = { laranja: "Laranja", teal: "Verde-azulado", branco: "Branco", escuro: "Escuro", claro: "Creme" };
+const ALINHAR = { esquerda: { flex: "flex-start", texto: "left" }, centro: { flex: "center", texto: "center" }, direita: { flex: "flex-end", texto: "right" } } as const;
+
+/** Texto solto: as mesmas medidas do renderizador do servidor (noTexto). */
+function TextoPrevia({ e }: { e: ElementoTexto }) {
+  const m = medidasTexto(e);
+  const alinhar = ALINHAR[e.alinhar] ?? ALINHAR.centro;
+  return (
+    <div style={{ display: "flex", justifyContent: alinhar.flex }}>
+      <div
+        style={{
+          maxWidth: e.larg,
+          padding: `${m.margemV}px ${m.margemH}px`,
+          borderRadius: m.raio,
+          ...(e.fundo ? { background: CORES_MARCA[e.fundo], boxShadow: "0px 10px 12px rgba(0,0,0,0.27)" } : {}),
+        }}
+      >
+        <div
+          style={{
+            fontFamily: e.fonte === "texto" ? "NunitoMarca" : "Baloo2Marca",
+            fontWeight: e.fonte === "texto" ? 900 : 800,
+            fontSize: e.tam,
+            lineHeight: ALTURA_LINHA_TEXTO,
+            color: CORES_MARCA[e.cor],
+            textAlign: alinhar.texto,
+            whiteSpace: "pre-wrap",
+            ...(e.fundo ? {} : { textShadow: "0px 4px 14px rgba(0,0,0,0.55)" }),
+          }}
+        >
+          {e.t}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Bolinhas das cores da marca (letra ou faixa do texto solto). */
+function Cores({ valor, onChange, semCor }: { valor: CorMarca | undefined; onChange: (cor: CorMarca | undefined) => void; semCor?: string }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {semCor && (
+        <button
+          type="button"
+          onClick={() => onChange(undefined)}
+          className={`h-7 rounded-full border-2 px-2.5 text-xs ${valor === undefined ? "border-primary font-semibold" : "border-input"}`}
+        >
+          {semCor}
+        </button>
+      )}
+      {(Object.keys(CORES_MARCA) as CorMarca[]).map((cor) => (
+        <button
+          key={cor}
+          type="button"
+          title={NOME_COR[cor]}
+          aria-label={NOME_COR[cor]}
+          onClick={() => onChange(cor)}
+          className={`size-7 rounded-full border-2 ${valor === cor ? "border-primary ring-2 ring-primary/40" : "border-input"}`}
+          style={{ background: CORES_MARCA[cor] }}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function EditorArte(props: {
   postId: string;
   numero: number;
@@ -162,6 +254,7 @@ export function EditorArte(props: {
   const elemento = selecao?.tipo === "elemento" ? dados.elementos.find((e) => e.id === selecao.id) : undefined;
   const selos = dados.elementos.filter((e): e is ElementoSelo => e.tipo === "selo");
   const titulo = dados.elementos.find((e): e is ElementoTitulo => e.tipo === "titulo");
+  const textos = dados.elementos.filter((e): e is ElementoTexto => e.tipo === "texto");
 
   function trocarElemento(id: string, mudar: (e: ElementoArte) => ElementoArte) {
     setDados((d) => ({ ...d, elementos: d.elementos.map((e) => (e.id === id ? mudar(e) : e)) }));
@@ -207,7 +300,9 @@ export function EditorArte(props: {
       if (Math.abs(cx - w / 2) < 14) cx = w / 2;
       trocarElemento(id, () => ({ ...ini, cx: Math.round(cx), base: Math.round(limitar(ini.base + dy, alturaLogo, h)) }));
     } else {
-      trocarElemento(id, () => ({ ...ini, x: Math.round(limitar(ini.x + dx, 0, w - 40)), y: Math.round(limitar(ini.y + dy, 0, h - 40)) }));
+      // A caixa do texto solto não sai da arte pelos lados.
+      const maxX = ini.tipo === "texto" ? w - ini.larg : w - 40;
+      trocarElemento(id, () => ({ ...ini, x: Math.round(limitar(ini.x + dx, 0, maxX)), y: Math.round(limitar(ini.y + dy, 0, h - 40)) }));
     }
   }
 
@@ -217,6 +312,12 @@ export function EditorArte(props: {
 
   function adicionarSelo() {
     const novo: ElementoSelo = { ...seloNovo(dados, formato), id: `selo-novo-${Date.now()}` };
+    setDados((d) => ({ ...d, elementos: [...d.elementos.filter((e) => e.tipo !== "logo"), novo, ...d.elementos.filter((e) => e.tipo === "logo")] }));
+    setSelecao({ tipo: "elemento", id: novo.id });
+  }
+
+  function adicionarTexto() {
+    const novo: ElementoTexto = { ...textoNovo(dados, formato), id: `texto-novo-${Date.now()}` };
     setDados((d) => ({ ...d, elementos: [...d.elementos.filter((e) => e.tipo !== "logo"), novo, ...d.elementos.filter((e) => e.tipo === "logo")] }));
     setSelecao({ tipo: "elemento", id: novo.id });
   }
@@ -242,12 +343,12 @@ export function EditorArte(props: {
     router.push(`/marketing/${postId}/arte/${id}`);
   }
 
-  // Story: título e selos fora dos 250 px de cima e de baixo (botões do Instagram).
+  // Story: título, selos e textos fora dos 250 px de cima e de baixo (botões do Instagram).
   const naMargem =
     formato === "STORY" &&
     dados.elementos.some((e) => {
       if (e.tipo === "logo") return false;
-      const altura = e.tipo === "titulo" ? caixaTitulo(e).altura : medidasSelo(e.tam).h;
+      const altura = e.tipo === "titulo" ? caixaTitulo(e).altura : e.tipo === "texto" ? alturaTextoEstimada(e) : medidasSelo(e.tam).h;
       return e.y < MARGEM_STORY || e.y + altura > h - MARGEM_STORY;
     });
 
@@ -331,6 +432,17 @@ export function EditorArte(props: {
                     />
                   );
                 }
+                if (e.tipo === "texto") {
+                  return (
+                    <div
+                      key={e.id}
+                      onPointerDown={(ev) => comecar(ev, { tipo: "elemento", id: e.id })}
+                      style={{ position: "absolute", left: e.x, top: e.y, width: e.larg, cursor: "grab", ...contornoSelecao(sel) }}
+                    >
+                      <TextoPrevia e={e} />
+                    </div>
+                  );
+                }
                 const caixa = e.tipo === "titulo" ? caixaTitulo(e) : caixaSelo(e);
                 return (
                   <div
@@ -353,7 +465,7 @@ export function EditorArte(props: {
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Toque e arraste o título, os selos, a logo ou a foto (pra enquadrar). Esta é uma prévia — a arte final aparece em “Como vai ficar” depois de salvar.
+            Toque e arraste o título, os selos, os textos, a logo ou a foto (pra enquadrar). Esta é uma prévia — a arte final aparece em “Como vai ficar” depois de salvar.
             {formato === "STORY" && " As faixas escuras são a área dos botões do Instagram."}
           </p>
           {naMargem && (
@@ -503,6 +615,98 @@ export function EditorArte(props: {
               </>
             )}
 
+            {elemento?.tipo === "texto" && (() => {
+              const mudar = (m: Partial<ElementoTexto>) => trocarElemento(elemento.id, (x) => ({ ...(x as ElementoTexto), ...m }));
+              const larguraMax = w - 2 * BORDA;
+              return (
+                <>
+                  <h2 className="text-sm font-semibold">Texto</h2>
+                  <div className="space-y-1.5">
+                    <Textarea
+                      value={elemento.t}
+                      maxLength={TEXTO_SOLTO_MAX}
+                      rows={3}
+                      onChange={(ev) => mudar({ t: ev.target.value })}
+                      onBlur={(ev) => mudar({ t: limparTextoSolto(ev.target.value) || "Seu texto aqui" })}
+                    />
+                    <p className="text-xs text-muted-foreground">Enter quebra a linha (até 4 linhas).</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Letra</Label>
+                    <div className="flex gap-1.5">
+                      <Button type="button" size="sm" variant={elemento.fonte === "titulo" ? "default" : "outline"} onClick={() => mudar({ fonte: "titulo" })}>
+                        Do título
+                      </Button>
+                      <Button type="button" size="sm" variant={elemento.fonte === "texto" ? "default" : "outline"} onClick={() => mudar({ fonte: "texto" })}>
+                        Dos selos
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Tamanho ({elemento.tam} px)</Label>
+                    <input type="range" min={24} max={120} step={1} value={elemento.tam} onChange={(ev) => mudar({ tam: Number(ev.target.value) })} className="w-full accent-primary" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Cor da letra</Label>
+                    <Cores valor={elemento.cor} onChange={(cor) => cor && mudar({ cor })} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Faixa atrás do texto</Label>
+                    <Cores valor={elemento.fundo} semCor="Sem faixa" onChange={(fundo) => mudar({ fundo })} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Alinhamento</Label>
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          ["esquerda", AlignLeft, "À esquerda"],
+                          ["centro", AlignCenter, "No centro"],
+                          ["direita", AlignRight, "À direita"],
+                        ] as const
+                      ).map(([valor, Icone, nome]) => (
+                        <Button key={valor} type="button" size="icon" variant={elemento.alinhar === valor ? "default" : "outline"} aria-label={nome} title={nome} onClick={() => mudar({ alinhar: valor })}>
+                          <Icone className="size-4" />
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Largura da caixa ({elemento.larg} px)</Label>
+                    <input
+                      type="range"
+                      min={200}
+                      max={larguraMax}
+                      step={4}
+                      value={elemento.larg}
+                      onChange={(ev) => {
+                        const larg = Number(ev.target.value);
+                        mudar({ larg, x: Math.round(limitar(elemento.x, 0, w - larg)) });
+                      }}
+                      className="w-full accent-primary"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" onClick={() => mudar({ x: Math.round((w - elemento.larg) / 2), alinhar: "centro" })}>
+                      <Crosshair className="size-4" />
+                      Centralizar
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive"
+                      onClick={() => {
+                        setDados((d) => ({ ...d, elementos: d.elementos.filter((x) => x.id !== elemento.id) }));
+                        setSelecao(null);
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                      Tirar este texto
+                    </Button>
+                  </div>
+                </>
+              );
+            })()}
+
             {elemento?.tipo === "logo" && (
               <>
                 <h2 className="text-sm font-semibold">Logo</h2>
@@ -529,13 +733,21 @@ export function EditorArte(props: {
               </>
             )}
 
-            {titulo && selos.length < 2 && (
-              <Button variant="outline" size="sm" onClick={adicionarSelo}>
-                <Plus className="size-4" />
-                Adicionar selo
-              </Button>
-            )}
-            <p className="text-xs text-muted-foreground">No máximo 3 informações por imagem: o título e 2 selos.</p>
+            <div className="flex flex-wrap gap-2">
+              {titulo && selos.length < 2 && (
+                <Button variant="outline" size="sm" onClick={adicionarSelo}>
+                  <Plus className="size-4" />
+                  Adicionar selo
+                </Button>
+              )}
+              {textos.length < MAX_TEXTOS_SOLTOS && (
+                <Button variant="outline" size="sm" onClick={adicionarTexto}>
+                  <Type className="size-4" />
+                  Adicionar texto
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">No máximo 3 informações por imagem (o título e 2 selos), mais até 3 textos soltos.</p>
           </div>
 
           <div className="flex flex-wrap gap-2">

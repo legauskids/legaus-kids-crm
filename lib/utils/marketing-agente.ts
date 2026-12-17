@@ -5,20 +5,28 @@
 // (sanitizarDadosArte, em lib/server/marketing.ts), igual ao editor.
 
 import {
+  CORES_MARCA,
+  MAX_TEXTOS_SOLTOS,
   TAMANHO_ARTE,
   alturaTitulo,
   comMaiuscula,
+  limparTextoSolto,
   seloNovo,
+  textoNovo,
   tituloNovo,
+  type AlinhamentoTexto,
+  type CorMarca,
   type DadosArte,
   type ElementoArte,
   type ElementoLogo,
   type ElementoSelo,
+  type ElementoTexto,
   type ElementoTitulo,
+  type FonteTexto,
   type FormatoArte,
 } from "./postagem-arte";
 
-export type AlvoAjuste = "titulo" | "selo1" | "selo2" | "logo" | "foto1" | "foto2";
+export type AlvoAjuste = "titulo" | "selo1" | "selo2" | "logo" | "foto1" | "foto2" | "texto1" | "texto2" | "texto3";
 
 /** Um ajuste pedido pelo assistente. Posição absoluta (x, y…) ou relativa (dx, dy), em px da arte. */
 export type AjusteArte = {
@@ -31,10 +39,15 @@ export type AjusteArte = {
   escala?: number;
   linha1?: string;
   linha2?: string;
-  /** Selo: texto, tamanho da letra e cor. */
+  /** Selo ou texto solto: texto e tamanho da letra. Selo: cor pelo estilo. */
   texto?: string;
   tam?: number;
   estilo?: "laranja" | "branco";
+  /** Texto solto: cor da letra, faixa atrás ("nenhum" tira), fonte e alinhamento. Largura em larg; centralizar põe a caixa no meio. */
+  cor?: CorMarca;
+  fundo?: CorMarca | "nenhum";
+  fonte?: FonteTexto;
+  alinhar?: AlinhamentoTexto;
   /** Selo: ícone de check (padrão) ou de localização (pino). */
   icone?: "check" | "local";
   /** Logo: largura, centro horizontal e borda de baixo. */
@@ -178,6 +191,8 @@ export function aplicarAjuste(dados: DadosArte, formato: FormatoArte, a: AjusteA
     return { ok: true, dados: resultado, feito: `título: ${mudancas.join(", ") || "sem mudança"}${comSelos && mudancas.length ? " (os selos foram junto)" : ""}` };
   }
 
+  if (a.elemento === "texto1" || a.elemento === "texto2" || a.elemento === "texto3") return ajustarTexto(dados, formato, a);
+
   // Selos
   const i = a.elemento === "selo1" ? 0 : 1;
   const selos = dados.elementos.filter((e): e is ElementoSelo => e.tipo === "selo");
@@ -205,6 +220,53 @@ export function aplicarAjuste(dados: DadosArte, formato: FormatoArte, a: AjusteA
   return { ok: true, dados: trocar(dados, selo.id, novo), feito: `selo ${i + 1}: ${mudancas.join(", ") || "sem mudança"}` };
 }
 
+const corDaMarca = (v: unknown): CorMarca | undefined => (typeof v === "string" && v in CORES_MARCA ? (v as CorMarca) : undefined);
+
+/**
+ * Texto solto (2026-12-17): texto1..texto3 na ordem da arte. O que não existe
+ * é criado (precisa do texto) na posição padrão, mais os campos pedidos.
+ */
+function ajustarTexto(dados: DadosArte, formato: FormatoArte, a: AjusteArte): Resultado {
+  const { w } = TAMANHO_ARTE[formato];
+  const i = Number(a.elemento.slice(-1)) - 1;
+  const textos = dados.elementos.filter((e): e is ElementoTexto => e.tipo === "texto");
+  const atual = textos[i];
+  if (a.remover) return atual ? { ok: true, dados: trocar(dados, atual.id, null), feito: `tirou o texto ${i + 1} ("${atual.t}")` } : { ok: false, erro: `Essa arte não tem o texto ${i + 1}.` };
+  if (!atual && textos.length >= MAX_TEXTOS_SOLTOS) return { ok: false, erro: `Já tem ${MAX_TEXTOS_SOLTOS} textos soltos nessa arte — mude ou tire um deles.` };
+  const texto = a.texto !== undefined ? limparTextoSolto(a.texto) : undefined;
+  if (!atual && !texto) return { ok: false, erro: "Pra pôr um texto solto, diga o texto (campo texto)." };
+  const base = atual ?? textoNovo(dados, formato, texto);
+  const fundo = a.fundo === "nenhum" ? undefined : (corDaMarca(a.fundo) ?? base.fundo);
+  let novo: ElementoTexto = posicao(
+    {
+      ...base,
+      t: texto || base.t,
+      tam: Math.round(num(a.tam) ?? base.tam),
+      cor: corDaMarca(a.cor) ?? base.cor,
+      fonte: a.fonte === "texto" || a.fonte === "titulo" ? a.fonte : base.fonte,
+      alinhar: a.alinhar === "esquerda" || a.alinhar === "centro" || a.alinhar === "direita" ? a.alinhar : base.alinhar,
+      larg: Math.round(num(a.larg) ?? base.larg),
+    },
+    a,
+  );
+  if (fundo) novo.fundo = fundo;
+  else delete novo.fundo;
+  if (a.centralizar) novo = { ...novo, x: Math.round((w - novo.larg) / 2), alinhar: "centro" };
+  if (!atual) return { ok: true, dados: inserir(dados, novo), feito: `pôs o texto ${textos.length + 1} "${novo.t}" (x ${novo.x}, y ${novo.y}, ${novo.tam}px)` };
+  const mudancas = [
+    novo.t !== atual.t && `texto "${atual.t}"→"${novo.t}"`,
+    novo.x !== atual.x && `x ${atual.x}→${novo.x}`,
+    novo.y !== atual.y && `y ${atual.y}→${novo.y}`,
+    novo.tam !== atual.tam && `tam ${atual.tam}→${novo.tam}`,
+    novo.larg !== atual.larg && `largura ${atual.larg}→${novo.larg}`,
+    novo.cor !== atual.cor && `cor ${atual.cor}→${novo.cor}`,
+    novo.fundo !== atual.fundo && `faixa ${atual.fundo ?? "nenhuma"}→${novo.fundo ?? "nenhuma"}`,
+    novo.fonte !== atual.fonte && `fonte ${atual.fonte}→${novo.fonte}`,
+    novo.alinhar !== atual.alinhar && `alinhamento ${atual.alinhar}→${novo.alinhar}`,
+  ].filter(Boolean);
+  return { ok: true, dados: trocar(dados, atual.id, novo), feito: `texto ${i + 1}: ${mudancas.join(", ") || "sem mudança"}` };
+}
+
 /** Estado das artes em formato curto, pro Claude saber onde está cada coisa. */
 export function resumoDasArtes(artes: { ordem: number; formato: FormatoArte; dados: DadosArte }[], fotosPost: FotoParaAssistente[]) {
   const numeroDaFoto = (id: string) => fotosPost.findIndex((f) => f.id === id) + 1;
@@ -223,6 +285,9 @@ export function resumoDasArtes(artes: { ordem: number; formato: FormatoArte; dad
       selos: a.dados.elementos
         .filter((e): e is ElementoSelo => e.tipo === "selo")
         .map((s, i) => ({ elemento: `selo${i + 1}`, texto: s.t, x: s.x, y: s.y, tam: s.tam, estilo: s.estilo, icone: s.icone ?? "check" })),
+      textos: a.dados.elementos
+        .filter((e): e is ElementoTexto => e.tipo === "texto")
+        .map((t, i) => ({ elemento: `texto${i + 1}`, texto: t.t, x: t.x, y: t.y, larg: t.larg, tam: t.tam, cor: t.cor, faixa: t.fundo ?? "nenhum", fonte: t.fonte, alinhar: t.alinhar })),
       logo: logo ? { cx: logo.cx, base: logo.base, larg: logo.larg } : null,
     };
   });

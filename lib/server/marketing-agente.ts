@@ -57,11 +57,11 @@ Regras da marca (inegociáveis):
 2. Só as cores da marca. Título: linha pequena verde-azulada, linha grande laranja. Selos: laranja (texto branco) ou branco (texto verde-azulado), com ícone de check ou de localização (pino — use icone "local" pra local da obra, ex.: "Bob's Vacaria").
 3. Fotos: só as do próprio post — você escolhe, enquadra e dá zoom. Mudar o CONTEÚDO de uma foto (trocar terra por grama, tirar um objeto ou sujeira do chão) só com editar_foto_ia e SÓ quando o Marcos pedir isso explicitamente: nunca por iniciativa própria, nem como sugestão já aplicada. Os brinquedos entregues nunca podem ser alterados, e a logo e a marca nunca passam por edição de IA.
 4. Todo título, frase e selo começa com letra maiúscula.
-5. No máximo 3 informações por imagem: o título e 2 selos.
-6. Story: nada importante nos 250 px de cima nem nos 250 px de baixo (botões do Instagram).
+5. No máximo 3 informações por imagem: o título e 2 selos. Além delas, até 3 textos soltos por arte (texto1 a texto3) — frases livres pedidas pelo Marcos em 17/12, principalmente no story (ex.: "Agende sua visita!", "Instalado em 3 dias").
+6. Story: nada importante nos 250 px de cima nem nos 250 px de baixo (botões do Instagram) — vale também pros textos soltos.
 7. Não invente fatos (cliente, cidade, preço, itens) — nem na arte, nem na legenda.
 
-Coordenadas, em pixels da arte (feed 1080×1350, story 1080×1920): x da esquerda pra direita, y de cima pra baixo. Título e selos: x,y = canto de cima à esquerda. O título padrão do feed tem ≈ 230 px de altura (linhas de 58 e 100 px, escala 1); o do story ≈ 260 px. Selo: altura = 2 × tam. Logo: cx = centro horizontal, base = borda de baixo, larg = largura (altura ≈ 0,64 × larg). Foto: fx/fy = ponto focal (0 = mostra a esquerda/o topo, 1 = a direita/a base). zoom 1 = a foto cobre a caixa (corta o que sobra); menor que 1 = a foto diminui até aparecer inteira, com fundo da própria foto desfocado; até 4 = aproxima.
+Coordenadas, em pixels da arte (feed 1080×1350, story 1080×1920): x da esquerda pra direita, y de cima pra baixo. Título e selos: x,y = canto de cima à esquerda. O título padrão do feed tem ≈ 230 px de altura (linhas de 58 e 100 px, escala 1); o do story ≈ 260 px. Selo: altura = 2 × tam. Texto solto: x,y = canto de cima à esquerda da caixa, larg = largura da caixa (o texto quebra e se alinha dentro dela), altura ≈ linhas × 1,2 × tam (+ 0,64 × tam com faixa). Logo: cx = centro horizontal, base = borda de baixo, larg = largura (altura ≈ 0,64 × larg). Foto: fx/fy = ponto focal (0 = mostra a esquerda/o topo, 1 = a direita/a base). zoom 1 = a foto cobre a caixa (corta o que sobra); menor que 1 = a foto diminui até aparecer inteira, com fundo da própria foto desfocado; até 4 = aproxima.
 
 Como trabalhar:
 - Só mude alguma coisa quando o Marcos pedir uma mudança. Se ele só perguntar ou pedir opinião ("o que acha?", "está bom?", "me diz se..."), olhe, responda e sugira — sem alterar nada; ele decide.
@@ -73,6 +73,7 @@ Como trabalhar:
 - Pra escolher outra foto (ex.: capa), use ver_fotos pra ver as fotos do post e troque com ajustar_arte (elemento foto1, campo foto).
 - Brinquedo cortado, "diminui a foto pra caber", "mostra o brinquedo inteiro", "centraliza no brinquedo": enquadrar_brinquedos (ele acha os brinquedos na foto e ajusta ponto focal e zoom — não chute fx/zoom no olho). Depois, olhe com ver_artes.
 - Edição de foto (só se o Marcos pediu): editar_foto_ia com as fotos e o pedido dele, específico ("trocar a terra em volta dos brinquedos por grama igual à do gramado"). Leva 1 a 2 minutos e roda em segundo plano: diga que começou e que o aviso chega no Telegram — nunca diga que já ficou pronta. "Volta a foto ao original"/"desfaz a edição": restaurar_foto.
+- Texto solto ("escreve 'Agende sua visita' no story", "põe uma frase em cima da foto"): ajustar_arte com elemento texto1 (texto2, texto3 pros seguintes); o que não existe é criado com o texto, numa posição padrão acima da logo, em faixa laranja com letra branca e a fonte do título. Use o texto que o Marcos ditou, palavra por palavra (só acerte a ortografia e a maiúscula do começo); não invente frase. Ele pode pedir cor da letra e da faixa (cores da marca; fundo "nenhum" = sem faixa, com sombra), fonte ("titulo" ou "texto", a dos selos), tamanho, alinhamento, largura e posição; "\\n" no texto quebra a linha. Depois de pôr, olhe com ver_artes se não cobriu o brinquedo, o título ou a logo.
 - refazer_artes volta TODAS as artes ao padrão e apaga os ajustes feitos (no editor ou por você) — só quando o Marcos pedir pra recomeçar ou trocar os textos de todas.
 - Legenda: gancho → o que foi entregue (só fatos) → chamada "Chama no WhatsApp!" → 4 a 6 hashtags, sempre com #LegausKids #BrincadeiraLevadaASerio. Tom alegre, frases curtas, no máximo 1 ou 2 emojis. Use alterar_legenda com o texto pronto. Story não tem legenda.
 - Slides do carrossel com 1 foto cada ou 2 empilhadas: organizar_slides (a capa e o story ficam como estão).
@@ -99,7 +100,7 @@ const FERRAMENTAS: Anthropic.Tool[] = [
   {
     name: "ajustar_arte",
     description:
-      "Aplica ajustes em uma ou mais artes. Cada ajuste tem um elemento (titulo, selo1, selo2, logo, foto1, foto2) e os campos que mudam. Posição absoluta (x, y; logo: cx, base) ou relativa (dx, dy, em px da arte). Selo que não existe é criado (com texto). remover:true tira selo ou título (a logo nunca sai).",
+      "Aplica ajustes em uma ou mais artes. Cada ajuste tem um elemento (titulo, selo1, selo2, logo, foto1, foto2, texto1, texto2, texto3) e os campos que mudam. Posição absoluta (x, y; logo: cx, base) ou relativa (dx, dy, em px da arte). Selo ou texto solto que não existe é criado (com texto). remover:true tira selo, texto solto ou título (a logo nunca sai).",
     input_schema: {
       type: "object",
       properties: {
@@ -109,7 +110,7 @@ const FERRAMENTAS: Anthropic.Tool[] = [
           items: {
             type: "object",
             properties: {
-              elemento: { type: "string", enum: ["titulo", "selo1", "selo2", "logo", "foto1", "foto2"] },
+              elemento: { type: "string", enum: ["titulo", "selo1", "selo2", "logo", "foto1", "foto2", "texto1", "texto2", "texto3"] },
               x: { type: "number" },
               y: { type: "number" },
               dx: { type: "number" },
@@ -117,14 +118,18 @@ const FERRAMENTAS: Anthropic.Tool[] = [
               escala: { type: "number", description: "Título: tamanho em relação ao padrão (1 = 100%)" },
               linha1: { type: "string", description: "Título: linha pequena (ou o texto do título de uma linha)" },
               linha2: { type: "string", description: "Título: linha grande" },
-              texto: { type: "string", description: "Selo: texto" },
-              tam: { type: "number", description: "Selo: tamanho da letra (18 a 48)" },
+              texto: { type: "string", description: "Selo ou texto solto: o texto (no texto solto, \\n quebra a linha; até 4 linhas e 160 caracteres)" },
+              tam: { type: "number", description: "Tamanho da letra — selo: 18 a 48; texto solto: 24 a 120" },
+              cor: { type: "string", enum: ["laranja", "teal", "branco", "escuro", "claro"], description: "Texto solto: cor da letra" },
+              fundo: { type: "string", enum: ["laranja", "teal", "branco", "escuro", "claro", "nenhum"], description: "Texto solto: cor da faixa atrás do texto (nenhum = sem faixa, com sombra)" },
+              fonte: { type: "string", enum: ["titulo", "texto"], description: "Texto solto: letra do título (titulo) ou dos selos (texto)" },
+              alinhar: { type: "string", enum: ["esquerda", "centro", "direita"], description: "Texto solto: alinhamento dentro da caixa" },
               estilo: { type: "string", enum: ["laranja", "branco"] },
               icone: { type: "string", enum: ["check", "local"], description: "Selo: check (padrão) ou local (pino, pra localização da obra)" },
-              larg: { type: "number", description: "Logo: largura (120 a 640)" },
+              larg: { type: "number", description: "Logo: largura (120 a 640); texto solto: largura da caixa (200 a 1016)" },
               cx: { type: "number" },
               base: { type: "number" },
-              centralizar: { type: "boolean", description: "Logo: centraliza na horizontal" },
+              centralizar: { type: "boolean", description: "Logo ou texto solto: centraliza na horizontal" },
               foto: { type: "integer", description: "Foto: número da foto do post a usar" },
               fx: { type: "number" },
               fy: { type: "number" },
