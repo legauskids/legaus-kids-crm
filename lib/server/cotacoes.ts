@@ -1,7 +1,9 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/db";
 import type { TipoCotacao } from "@prisma/client";
-import type { MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
+import { normalizarBusca } from "@/lib/utils/cotacao-fornecedor";
+import type { MaoDeObraItem, ServicoMaoDeObra } from "@/lib/utils/cotacao-precificacao";
 
 type ItemPadrao = { secao: string; nome: string; custoUnitarioCentavos: number };
 
@@ -34,12 +36,15 @@ const ITENS_PADRAO: Record<TipoCotacao, ItemPadrao[]> = {
     { secao: "Descidas", nome: "Escorregador Tubo", custoUnitarioCentavos: 295000 },
     { secao: "Descidas", nome: "Bombeiro", custoUnitarioCentavos: 31376 },
     { secao: "Descidas", nome: "Caracol", custoUnitarioCentavos: 450000 },
-    { secao: "Proteções", nome: "Aberta Metálica", custoUnitarioCentavos: 7500 },
-    { secao: "Proteções", nome: "Fechada Metálica", custoUnitarioCentavos: 12000 },
+    // Pedido de 2026-12-18: "Aberta Metálica" virou Pegador Curvo (par),
+    // "Fechada Metálica" virou Grade Pequena, e entrou o Pegador Reto (fica
+    // sobre os escorregadores). Balanço 3 Lugares saiu.
+    { secao: "Proteções", nome: "Pegador Curvo (par)", custoUnitarioCentavos: 7500 },
+    { secao: "Proteções", nome: "Grade Pequena", custoUnitarioCentavos: 12000 },
+    { secao: "Proteções", nome: "Pegador Reto", custoUnitarioCentavos: 7500 },
     { secao: "Opcionais", nome: "Jogo da Velha", custoUnitarioCentavos: 68494 },
     { secao: "Opcionais", nome: "Balanço 1 Lugar", custoUnitarioCentavos: 132000 },
     { secao: "Opcionais", nome: "Balanço 2 Lugares", custoUnitarioCentavos: 180000 },
-    { secao: "Opcionais", nome: "Balanço 3 Lugares", custoUnitarioCentavos: 0 },
   ],
   KIDPLAY: [
     { secao: "Estrutura", nome: "Barra de Ferro", custoUnitarioCentavos: 12500 },
@@ -83,6 +88,73 @@ const MAO_DE_OBRA_PADRAO: Record<TipoCotacao, string[]> = {
   OUTROS: [],
 };
 
+/** `item`: o nome do item da cotação (ou os nomes, com os antigos, pras cotações de antes da troca). */
+type ServicoPadrao = { nome: string; valorCentavos: number; item: string | string[]; ativo?: false };
+
+const ESCORREGADORES_PINTADOS = [
+  "Escorregador Duplo Ondulado",
+  "Escorregador Simples",
+  "Escorregador Duplo",
+  "Escorregador Curvo",
+  "Escorregador Tubo",
+  "Caracol",
+];
+
+// Lista de serviços de cada mão de obra (pedido de 2026-12-17; valores da
+// TL/Leandro passados pelo Marcos em 2026-12-18): cada serviço multiplica a
+// quantidade do item da cotação ligado a ele. Copiada pra cada cotação nova,
+// como os itens; depois dá pra mudar na própria cotação (clicando na mão de
+// obra), sem mexer nas outras. Item sem serviço aqui não tem mão de obra
+// (Coqueiro, Flor, tubos, flange, disco).
+const SERVICOS_PADRAO: Partial<Record<TipoCotacao, Record<string, ServicoPadrao[]>>> = {
+  PLAYGROUND: {
+    "Mão de obra TL/Leandro": [
+      // Torre
+      { nome: "Patamar assoalho", valorCentavos: 45000, item: "Madeira Plástica com Patamar" },
+      { nome: "Patamar telhado", valorCentavos: 20000, item: "Telhado com Ferro" },
+      // Conexão
+      { nome: "Montagem de ponte", valorCentavos: 100000, item: "Ponte Reta" },
+      { nome: "Montagem de ponte", valorCentavos: 100000, item: "Ponte Positiva" },
+      { nome: "Montagem de ponte", valorCentavos: 100000, item: "Ponte Negativa" },
+      // Subidas
+      { nome: "Montagem de subida", valorCentavos: 40000, item: "Escada Normal" },
+      { nome: "Montagem de subida", valorCentavos: 40000, item: "Escalada" },
+      { nome: "Montagem de subida", valorCentavos: 40000, item: "Corda" },
+      { nome: "Montagem da escada espiral", valorCentavos: 110000, item: "Espiral" },
+      // Descidas
+      { nome: "Patamar caracol (fabricado pela TL)", valorCentavos: 45000, item: "Caracol" },
+      { nome: "Grade do caracol", valorCentavos: 35000, item: "Caracol" },
+      { nome: "Descida de bombeiro", valorCentavos: 10000, item: "Bombeiro" },
+      // Pintura só no escorregador de fibra (rotomoldado não leva): começa
+      // desligada, e liga na cotação o do escorregador que for de fibra.
+      ...ESCORREGADORES_PINTADOS.map((item): ServicoPadrao => ({ nome: "Pintura do escorregador (só fibra)", valorCentavos: 7000, item, ativo: false })),
+      // Proteções
+      { nome: "Grade pequena", valorCentavos: 15000, item: ["Grade Pequena", "Fechada Metálica"] },
+      { nome: "Pegador curvo (par)", valorCentavos: 7500, item: ["Pegador Curvo (par)", "Aberta Metálica"] },
+      { nome: "Pegador reto", valorCentavos: 5000, item: "Pegador Reto" },
+      // Opcionais
+      { nome: "Jogo da velha", valorCentavos: 20000, item: "Jogo da Velha" },
+      { nome: "Balanço 1 lugar: pé, suporte, 1 pêndulo", valorCentavos: 55000, item: "Balanço 1 Lugar" },
+      { nome: "Balanço 2 lugares: pé, suporte, 2 pêndulos", valorCentavos: 75000, item: "Balanço 2 Lugares" },
+    ],
+  },
+};
+
+/** Mãos de obra deste tipo que têm lista padrão (o botão "Usar a lista padrão" aparece nelas). */
+export function maosDeObraComListaPadrao(tipo: TipoCotacao): string[] {
+  return Object.keys(SERVICOS_PADRAO[tipo] ?? {});
+}
+
+/** A lista padrão ligada aos itens desta cotação, pelo nome do item; serviço de item que a cotação não tem fica de fora. */
+function servicosPadrao(tipo: TipoCotacao, label: string, itens: { id: string; nome: string }[]): ServicoMaoDeObra[] {
+  return (SERVICOS_PADRAO[tipo]?.[label] ?? []).flatMap((s) => {
+    const nomes = (Array.isArray(s.item) ? s.item : [s.item]).map(normalizarBusca);
+    const item = itens.find((i) => nomes.includes(normalizarBusca(i.nome)));
+    if (!item) return [];
+    return [{ id: randomUUID(), nome: s.nome, valorCentavos: s.valorCentavos, itemId: item.id, ativo: s.ativo ?? true }];
+  });
+}
+
 export const TITULO_PADRAO: Record<TipoCotacao, string> = {
   PLAYGROUND: "Nova cotação de Playground",
   KIDPLAY: "Nova cotação de Kidplay",
@@ -98,7 +170,7 @@ export async function criarCotacao(tipo: TipoCotacao, criadoPorId: string) {
   const itensPadrao = ITENS_PADRAO[tipo];
   const maoDeObra: MaoDeObraItem[] = MAO_DE_OBRA_PADRAO[tipo].map((label) => ({ label, valorCentavos: 0 }));
 
-  return prisma.cotacao.create({
+  const cotacao = await prisma.cotacao.create({
     data: {
       tipo,
       titulo: TITULO_PADRAO[tipo],
@@ -114,7 +186,17 @@ export async function criarCotacao(tipo: TipoCotacao, criadoPorId: string) {
       },
       criadoPorId,
     },
+    include: { itens: { select: { id: true, nome: true } } },
   });
+  // A lista de serviços liga pelo id do item, que só existe depois de criado.
+  if (maosDeObraComListaPadrao(tipo).length) {
+    const comLista = maoDeObra.map((m) => {
+      const servicos = servicosPadrao(tipo, m.label, cotacao.itens);
+      return servicos.length ? { ...m, servicos } : m;
+    });
+    await prisma.cotacao.update({ where: { id: cotacao.id }, data: { maoDeObra: comLista } });
+  }
+  return cotacao;
 }
 
 export function listarCotacoes(tipo?: TipoCotacao) {
@@ -166,6 +248,37 @@ export async function atualizarMaoDeObraCotacao(id: string, indice: number, valo
   if (!maoDeObra[indice]) return;
   maoDeObra[indice] = { ...maoDeObra[indice], valorCentavos };
   await prisma.cotacao.update({ where: { id }, data: { maoDeObra } });
+}
+
+/** Troca a lista de serviços de uma mão de obra (a tela manda a lista inteira a cada mudança). */
+export async function salvarServicosMaoDeObra(id: string, indice: number, servicos: ServicoMaoDeObra[]): Promise<void> {
+  const cotacao = await prisma.cotacao.findUniqueOrThrow({ where: { id }, select: { maoDeObra: true, itens: { select: { id: true } } } });
+  const maoDeObra = cotacao.maoDeObra as unknown as MaoDeObraItem[];
+  if (!maoDeObra[indice]) return;
+  const idsDosItens = new Set(cotacao.itens.map((i) => i.id));
+  const limpos = servicos.slice(0, 200).map((s) => ({
+    id: typeof s.id === "string" && s.id ? s.id.slice(0, 64) : randomUUID(),
+    nome: typeof s.nome === "string" ? s.nome.trim().slice(0, 200) : "",
+    valorCentavos: Number.isFinite(s.valorCentavos) && s.valorCentavos > 0 ? Math.round(s.valorCentavos) : 0,
+    itemId: typeof s.itemId === "string" && idsDosItens.has(s.itemId) ? s.itemId : null,
+    ativo: s.ativo !== false,
+  }));
+  maoDeObra[indice] = { ...maoDeObra[indice], servicos: limpos };
+  await prisma.cotacao.update({ where: { id }, data: { maoDeObra } });
+}
+
+/** "Usar a lista padrão" numa cotação que ainda não tem lista (as de antes de 17/12): soma a padrão ao que já houver. */
+export async function carregarServicosPadraoMaoDeObra(id: string, indice: number): Promise<ServicoMaoDeObra[]> {
+  const cotacao = await prisma.cotacao.findUniqueOrThrow({
+    where: { id },
+    select: { tipo: true, maoDeObra: true, itens: { select: { id: true, nome: true } } },
+  });
+  const maoDeObra = cotacao.maoDeObra as unknown as MaoDeObraItem[];
+  if (!maoDeObra[indice]) return [];
+  const servicos = [...(maoDeObra[indice].servicos ?? []), ...servicosPadrao(cotacao.tipo, maoDeObra[indice].label, cotacao.itens)];
+  maoDeObra[indice] = { ...maoDeObra[indice], servicos };
+  await prisma.cotacao.update({ where: { id }, data: { maoDeObra } });
+  return servicos;
 }
 
 export async function criarItemCotacao(cotacaoId: string, secao: string) {

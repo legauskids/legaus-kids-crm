@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireModulo } from "@/lib/auth/guards";
-import { buscarCotacaoPorId } from "@/lib/server/cotacoes";
+import { buscarCotacaoPorId, maosDeObraComListaPadrao } from "@/lib/server/cotacoes";
 import { CotacaoEditor } from "@/app/(app)/cadastros/cotacoes/[id]/cotacao-editor";
 import type { MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
 
@@ -31,6 +31,7 @@ export default async function CotacaoPage({ params }: { params: Promise<{ id: st
           impostoPercentual: i.impostoPercentual,
         })),
         maoDeObra: cotacao.maoDeObra as unknown as MaoDeObraItem[],
+        maosDeObraComListaPadrao: maosDeObraComListaPadrao(cotacao.tipo),
         markup: cotacao.markup,
         adicionalCentavos: cotacao.adicionalCentavos,
         instalacaoPercentual: cotacao.instalacaoPercentual,

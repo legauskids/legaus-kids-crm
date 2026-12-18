@@ -7,6 +7,8 @@ import {
   atualizarTituloCotacao,
   atualizarCampoResumoCotacao,
   atualizarMaoDeObraCotacao,
+  salvarServicosMaoDeObra,
+  carregarServicosPadraoMaoDeObra,
   criarItemCotacao,
   atualizarItemCotacao,
   excluirItemCotacao,
@@ -15,6 +17,7 @@ import {
   type CampoItemCotacao,
 } from "@/lib/server/cotacoes";
 import type { TipoCotacao } from "@prisma/client";
+import type { ServicoMaoDeObra } from "@/lib/utils/cotacao-precificacao";
 
 function revalidateCotacoes() {
   revalidatePath("/cadastros");
@@ -43,6 +46,19 @@ export async function atualizarMaoDeObraCotacaoAction(id: string, indice: number
   await requireModulo("contatos");
   await atualizarMaoDeObraCotacao(id, indice, valorCentavos);
   revalidateCotacoes();
+}
+
+export async function salvarServicosMaoDeObraAction(id: string, indice: number, servicos: ServicoMaoDeObra[]): Promise<void> {
+  await requireModulo("contatos");
+  await salvarServicosMaoDeObra(id, indice, servicos);
+  revalidateCotacoes();
+}
+
+export async function carregarServicosPadraoMaoDeObraAction(id: string, indice: number): Promise<ServicoMaoDeObra[]> {
+  await requireModulo("contatos");
+  const servicos = await carregarServicosPadraoMaoDeObra(id, indice);
+  revalidateCotacoes();
+  return servicos;
 }
 
 export async function criarItemCotacaoAction(cotacaoId: string, secao: string): Promise<{ id: string }> {

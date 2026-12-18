@@ -5232,7 +5232,10 @@ const FERRAMENTAS: Ferramenta[] = [
           description: "Playground/Kidplay/Brinquedos",
           items: {
             type: "object",
-            properties: { nome: { type: "string", description: "De qual (TL, Estofador…); com um campo só, pode faltar" }, valor: { type: "number", description: "Reais" } },
+            properties: {
+              nome: { type: "string", description: "De qual (TL, Estofador…); com um campo só, pode faltar" },
+              valor: { type: "number", description: "Reais. É o valor avulso: se a mão de obra tem lista de serviços (montagem por item), ela já soma sozinha pela quantidade dos itens, e este valor entra por cima" },
+            },
             required: ["valor"],
           },
         },

@@ -6,7 +6,7 @@
 
 import { dataBR } from "./contas-pagar";
 import { idadeDaCotacao, itensQueCombinam, mesmoFornecedor, normalizarBusca } from "./cotacao-fornecedor";
-import { calcularCotacao, calcularItemPorItem, type MaoDeObraItem } from "./cotacao-precificacao";
+import { calcularCotacao, calcularItemPorItem, valorDaMaoDeObra, type MaoDeObraItem } from "./cotacao-precificacao";
 
 /** Um item com preço da base (cotações de fornecedores). */
 export type PrecoDaBase = {
@@ -66,6 +66,8 @@ export function mesmaUnidade(a: string | null | undefined, b: string | null | un
 export type TipoCotacaoCalculadora = "PLAYGROUND" | "KIDPLAY" | "BRINQUEDOS" | "OUTROS";
 
 export type ItemDaCalculadora = {
+  /** Liga o item à lista de serviços da mão de obra. */
+  id?: string;
   nome: string;
   quantidade: number;
   custoUnitarioCentavos: number;
@@ -207,8 +209,8 @@ export function mensagemResumoCotacao(c: CotacaoDaCalculadora, opcoes: OpcoesRes
     linhas.push(`🧾 Imposto${impostos.length === 1 ? ` (${percentual(impostos[0])})` : ""}: ${reais(t.impostoCentavos)}`);
   } else {
     linhas.push(`💰 Materiais: ${reais(t.custoItensCentavos)}`);
-    const maoDeObra = c.maoDeObra.filter((m) => m.valorCentavos > 0);
-    const detalhe = maoDeObra.length > 1 ? ` (${maoDeObra.map((m) => `${m.label.replace(/^m[ãa]o de obra\s*/i, "")} ${reais(m.valorCentavos)}`).join(" · ")})` : "";
+    const maoDeObra = c.maoDeObra.map((m) => ({ label: m.label, valor: valorDaMaoDeObra(m, c.itens) })).filter((m) => m.valor > 0);
+    const detalhe = maoDeObra.length > 1 ? ` (${maoDeObra.map((m) => `${m.label.replace(/^m[ãa]o de obra\s*/i, "")} ${reais(m.valor)}`).join(" · ")})` : "";
     if (t.maoDeObraCentavos) linhas.push(`👷 Mão de obra: ${reais(t.maoDeObraCentavos)}${detalhe}`);
     if (c.adicionalCentavos) linhas.push(`➕ Adicional: ${reais(c.adicionalCentavos)}`);
     if (t.instalacaoCentavos) linhas.push(`🔧 Instalação (${percentual(c.instalacaoPercentual)}): ${reais(t.instalacaoCentavos)}`);

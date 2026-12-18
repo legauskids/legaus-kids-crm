@@ -3,16 +3,26 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Plus, Trash2, Loader2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, ListPlus, Plus, Trash2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { centavosParaReais } from "@/lib/utils/money";
-import { calcularCotacao, calcularItemPorItem, type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
+import {
+  calcularCotacao,
+  calcularItemPorItem,
+  quantidadeDoServico,
+  totalDoServico,
+  valorDaMaoDeObra,
+  type MaoDeObraItem,
+  type ServicoMaoDeObra,
+} from "@/lib/utils/cotacao-precificacao";
 import {
   atualizarTituloCotacaoAction,
   atualizarCampoResumoCotacaoAction,
   atualizarMaoDeObraCotacaoAction,
+  salvarServicosMaoDeObraAction,
+  carregarServicosPadraoMaoDeObraAction,
   criarItemCotacaoAction,
   atualizarItemCotacaoAction,
   excluirItemCotacaoAction,
@@ -54,6 +64,8 @@ export type CotacaoDetalheVM = {
   titulo: string;
   itens: ItemVM[];
   maoDeObra: MaoDeObraItem[];
+  /** Mãos de obra com lista padrão de serviços (botão "Usar a lista padrão"). */
+  maosDeObraComListaPadrao: string[];
   markup: number;
   adicionalCentavos: number;
   instalacaoPercentual: number;
@@ -102,7 +114,6 @@ function CelulaNumero({
 }) {
   const paraTexto = (v: number) => (tipo === "reais" ? String(v / 100) : String(v));
   const [texto, setTexto] = useState(paraTexto(valor));
-  const [pending, startTransition] = useTransition();
 
   return (
     <input
@@ -124,12 +135,14 @@ function CelulaNumero({
           setTexto(paraTexto(valor));
           return;
         }
-        startTransition(() => onSalvar(novo));
+        // Fora de transição: os totais (e a mão de obra que soma pelos itens)
+        // mudam na hora; a gravação segue por trás. Dentro de startTransition a
+        // tela esperava a resposta do servidor (1 a 2 s) pra mostrar a conta.
+        onSalvar(novo);
       }}
       className={cn(
         largura,
         "h-7 rounded border border-transparent bg-transparent px-1.5 text-right text-xs tabular-nums outline-none transition-colors hover:border-input focus:border-ring focus:bg-background",
-        pending && "opacity-50",
       )}
     />
   );
@@ -149,6 +162,211 @@ function LinhaResumoCalculada({ label, valorCentavos, destaque }: { label: strin
     <div className={cn("flex items-center justify-between gap-3 py-1.5", destaque && "border-t pt-2")}>
       <span className={cn("text-xs", destaque ? "font-semibold text-foreground" : "text-muted-foreground")}>{label}</span>
       <span className={cn("text-xs tabular-nums", destaque ? "font-semibold" : "text-foreground")}>{centavosParaReais(valorCentavos)}</span>
+    </div>
+  );
+}
+
+/**
+ * Uma mão de obra do resumo, com a lista de serviços escondida: clicando no
+ * nome, abre. Cada serviço multiplica a quantidade do item ligado a ele (os
+ * itens são só material). Sem lista, é o campo digitado de sempre; com lista,
+ * o total é automático e o digitado vira "valor avulso", somado por cima.
+ * A lista vem agrupada pela seção do item; de início, só os serviços dos
+ * itens já lançados (com quantidade), com a opção de ver todos.
+ */
+function MaoDeObraComLista({
+  m,
+  itens,
+  secoes,
+  temListaPadrao,
+  onSalvarAvulso,
+  onSalvarServicos,
+  onCarregarPadrao,
+}: {
+  m: MaoDeObraItem;
+  itens: ItemVM[];
+  secoes: [string, ItemVM[]][];
+  temListaPadrao: boolean;
+  onSalvarAvulso: (valorCentavos: number) => void;
+  onSalvarServicos: (servicos: ServicoMaoDeObra[]) => void;
+  onCarregarPadrao: () => Promise<void>;
+}) {
+  const [aberto, setAberto] = useState(false);
+  const [verTodos, setVerTodos] = useState<boolean | null>(null);
+  const [carregando, startCarregar] = useTransition();
+  const servicos = m.servicos ?? [];
+  const temLista = servicos.length > 0;
+
+  const itemDoServico = (s: ServicoMaoDeObra) => (s.itemId ? itens.find((i) => i.id === s.itemId) : undefined);
+  const lancados = servicos.filter((s) => (itemDoServico(s)?.quantidade ?? 0) > 0);
+  const somando = servicos.filter((s) => totalDoServico(s, itens) > 0).length;
+  // Sem escolha ainda: os dos itens lançados, se houver; senão, todos.
+  const mostrarTodos = verTodos ?? lancados.length === 0;
+  const visiveis = mostrarTodos ? servicos : lancados;
+
+  // Agrupa pela seção do item ligado, na ordem da planilha; sem item, no fim.
+  const ordemDoItem = new Map(secoes.flatMap(([, itensDaSecao]) => itensDaSecao).map((i, n) => [i.id, n]));
+  const grupos: [string, ServicoMaoDeObra[]][] = [];
+  for (const s of [...visiveis].sort((a, b) => (ordemDoItem.get(a.itemId ?? "") ?? 1e9) - (ordemDoItem.get(b.itemId ?? "") ?? 1e9))) {
+    const secao = itemDoServico(s)?.secao ?? "Sem item ligado";
+    const grupo = grupos.find(([nome]) => nome === secao);
+    if (grupo) grupo[1].push(s);
+    else grupos.push([secao, [s]]);
+  }
+
+  function mudar(id: string, mudanca: Partial<ServicoMaoDeObra>) {
+    onSalvarServicos(servicos.map((s) => (s.id === id ? { ...s, ...mudanca } : s)));
+  }
+
+  return (
+    <div className="py-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setAberto((v) => !v)}
+          className="flex min-w-0 items-center gap-1 text-left text-xs text-muted-foreground hover:text-foreground"
+          title={aberto ? "Fechar a lista de serviços" : "Abrir a lista de serviços"}
+        >
+          <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", aberto && "rotate-90")} />
+          <span className="truncate">{m.label}</span>
+          {somando > 0 && <span className="rounded bg-muted px-1 text-[10px] tabular-nums">{somando}</span>}
+        </button>
+        {temLista ? (
+          <span className="text-xs tabular-nums text-foreground">{centavosParaReais(valorDaMaoDeObra(m, itens))}</span>
+        ) : (
+          <CelulaNumero valor={m.valorCentavos} onSalvar={onSalvarAvulso} tipo="reais" largura="w-24" />
+        )}
+      </div>
+
+      {aberto && (
+        <div className="mt-1.5 space-y-1.5 rounded-md border bg-muted/30 p-2">
+          {temLista && (
+            <div className="flex gap-1 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setVerTodos(false)}
+                className={cn("rounded px-1.5 py-0.5", !mostrarTodos ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+              >
+                Dos itens lançados ({lancados.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVerTodos(true)}
+                className={cn("rounded px-1.5 py-0.5", mostrarTodos ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+              >
+                Todos ({servicos.length})
+              </button>
+            </div>
+          )}
+          {servicos.length === 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              Nenhum serviço ainda. Cada serviço soma o valor dele vezes a quantidade do item ligado.
+            </p>
+          )}
+          {temLista && visiveis.length === 0 && (
+            <p className="text-[11px] text-muted-foreground">Nenhum item com serviço lançado ainda — a mão de obra soma sozinha quando lançar.</p>
+          )}
+          {/* Altura limitada: a lista rola por dentro e o resto do resumo (totais, resultado) continua à vista. */}
+          <div className="max-h-[55vh] space-y-1.5 overflow-y-auto pr-0.5">
+            {grupos.map(([secao, doGrupo]) => (
+              <div key={secao} className="space-y-1">
+                <p className="pt-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{secao}</p>
+                {doGrupo.map((s) => {
+                  const quantidade = quantidadeDoServico(s, itens);
+                  const itemExiste = itemDoServico(s) !== undefined;
+                  const ligado = s.ativo !== false;
+                  return (
+                    <div key={s.id} className={cn("rounded border bg-background p-1.5", !ligado && "opacity-60")}>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={ligado}
+                          onChange={(e) => mudar(s.id, { ativo: e.target.checked })}
+                          className="size-3.5 shrink-0 accent-primary"
+                          title={ligado ? "Ligado: soma na mão de obra. Clique pra desligar." : "Desligado: não soma. Clique pra ligar."}
+                        />
+                        <CelulaTexto valor={s.nome} onSalvar={(nome) => mudar(s.id, { nome })} className="font-medium" />
+                        <button
+                          type="button"
+                          onClick={() => onSalvarServicos(servicos.filter((x) => x.id !== s.id))}
+                          className="shrink-0 rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          title="Tirar o serviço da lista"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                      <div className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <select
+                          value={itemExiste ? (s.itemId ?? "") : ""}
+                          onChange={(e) => mudar(s.id, { itemId: e.target.value || null })}
+                          className={cn(
+                            "h-7 min-w-0 flex-1 rounded border bg-background px-1 text-[11px] outline-none focus:border-ring",
+                            !itemExiste && "border-warning text-muted-foreground",
+                          )}
+                          title="O item da cotação que dá a quantidade"
+                        >
+                          <option value="">Ligar a qual item?</option>
+                          {secoes.map(([secaoDoItem, itensDaSecao]) => (
+                            <optgroup key={secaoDoItem} label={secaoDoItem}>
+                              {itensDaSecao.map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.nome}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <span className="shrink-0 tabular-nums">{quantidade.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ×</span>
+                        <CelulaNumero valor={s.valorCentavos} onSalvar={(valorCentavos) => mudar(s.id, { valorCentavos })} tipo="reais" largura="w-16" />
+                        <span
+                          className={cn(
+                            "w-[4.75rem] shrink-0 text-right text-xs tabular-nums",
+                            ligado && quantidade > 0 ? "font-medium text-foreground" : "text-muted-foreground",
+                          )}
+                        >
+                          {ligado ? centavosParaReais(totalDoServico(s, itens)) : "desligado"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setVerTodos(true);
+                onSalvarServicos([...servicos, { id: crypto.randomUUID(), nome: "Novo serviço", valorCentavos: 0, itemId: null, ativo: true }]);
+              }}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Plus className="size-3.5" />
+              Serviço
+            </button>
+            {temListaPadrao && servicos.length === 0 && (
+              <button
+                type="button"
+                disabled={carregando}
+                onClick={() => startCarregar(onCarregarPadrao)}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              >
+                {carregando ? <Loader2 className="size-3.5 animate-spin" /> : <ListPlus className="size-3.5" />}
+                Usar a lista padrão
+              </button>
+            )}
+          </div>
+
+          {temLista && (
+            <div className="flex items-center justify-between gap-3 border-t pt-1.5">
+              <span className="text-[11px] text-muted-foreground">Valor avulso (somado à lista)</span>
+              <CelulaNumero valor={m.valorCentavos} onSalvar={onSalvarAvulso} tipo="reais" largura="w-24" />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -180,7 +398,7 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
   const resultado = useMemo(
     () =>
       calcularCotacao({
-        itens: itens.map((i) => ({ quantidade: i.quantidade, custoUnitarioCentavos: i.custoUnitarioCentavos })),
+        itens: itens.map((i) => ({ id: i.id, quantidade: i.quantidade, custoUnitarioCentavos: i.custoUnitarioCentavos })),
         maoDeObra,
         markup,
         adicionalCentavos,
@@ -270,6 +488,16 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
     atualizarMaoDeObraCotacaoAction(inicial.id, indice, valorCentavos);
   }
 
+  function salvarServicos(indice: number, servicos: ServicoMaoDeObra[]) {
+    setMaoDeObra((atual) => atual.map((m, i) => (i === indice ? { ...m, servicos } : m)));
+    salvarServicosMaoDeObraAction(inicial.id, indice, servicos);
+  }
+
+  async function carregarServicosPadrao(indice: number) {
+    const servicos = await carregarServicosPadraoMaoDeObraAction(inicial.id, indice);
+    setMaoDeObra((atual) => atual.map((m, i) => (i === indice ? { ...m, servicos } : m)));
+  }
+
   function campoResumo<T extends number>(setter: (v: T) => void, campo: CampoResumoCotacao) {
     return (valor: T) => {
       setter(valor);
@@ -315,7 +543,7 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
         </div>
       </div>
 
-      <div className="grid flex-1 grid-cols-1 gap-4 p-6 xl:grid-cols-[1fr_320px]">
+      <div className="grid flex-1 grid-cols-1 gap-4 p-6 xl:grid-cols-[1fr_360px]">
         {modoPorItem ? (
           <div className="space-y-3">
             <Card className="overflow-hidden py-0">
@@ -541,9 +769,16 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
                   <h2 className="mb-2 text-sm font-semibold text-foreground">Resumo e margem</h2>
 
                   {maoDeObra.map((m, indice) => (
-                    <LinhaResumo key={m.label} label={m.label}>
-                      <CelulaNumero valor={m.valorCentavos} onSalvar={(v) => salvarMaoDeObra(indice, v)} tipo="reais" largura="w-24" />
-                    </LinhaResumo>
+                    <MaoDeObraComLista
+                      key={m.label}
+                      m={m}
+                      itens={itens}
+                      secoes={secoes}
+                      temListaPadrao={inicial.maosDeObraComListaPadrao.includes(m.label)}
+                      onSalvarAvulso={(v) => salvarMaoDeObra(indice, v)}
+                      onSalvarServicos={(servicos) => salvarServicos(indice, servicos)}
+                      onCarregarPadrao={() => carregarServicosPadrao(indice)}
+                    />
                   ))}
 
                   <LinhaResumoCalculada label="Total materiais" valorCentavos={resultado.totalMateriaisCentavos} />
