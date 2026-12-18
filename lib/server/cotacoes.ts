@@ -155,6 +155,13 @@ function servicosPadrao(tipo: TipoCotacao, label: string, itens: { id: string; n
   });
 }
 
+// Pedido de 2026-12-18: instalação do Playground por torre (R$ 700 cada, custo
+// da Legaus), imposto em % do total cobrado (7%, editável) nas cotações de
+// resumo único e, no Playground, preço calculado pra sobrar 30% líquido.
+const INSTALACAO_POR_TORRE_PADRAO_CENTAVOS: Partial<Record<TipoCotacao, number>> = { PLAYGROUND: 70000 };
+const IMPOSTO_PERCENTUAL_PADRAO = 7;
+const RESULTADO_PERCENTUAL_PADRAO: Partial<Record<TipoCotacao, number>> = { PLAYGROUND: 30 };
+
 export const TITULO_PADRAO: Record<TipoCotacao, string> = {
   PLAYGROUND: "Nova cotação de Playground",
   KIDPLAY: "Nova cotação de Kidplay",
@@ -175,6 +182,10 @@ export async function criarCotacao(tipo: TipoCotacao, criadoPorId: string) {
       tipo,
       titulo: TITULO_PADRAO[tipo],
       maoDeObra,
+      instalacaoPorTorreCentavos: INSTALACAO_POR_TORRE_PADRAO_CENTAVOS[tipo] ?? null,
+      // Outros calcula o imposto em cada item (impostoPercentual da linha).
+      impostoPercentual: TIPOS_POR_ITEM.includes(tipo) ? null : IMPOSTO_PERCENTUAL_PADRAO,
+      resultadoPercentual: RESULTADO_PERCENTUAL_PADRAO[tipo] ?? null,
       itens: {
         create: itensPadrao.map((item, ordem) => ({
           secao: item.secao,
@@ -234,9 +245,12 @@ export type CampoResumoCotacao =
   | "markup"
   | "adicionalCentavos"
   | "instalacaoPercentual"
+  | "instalacaoPorTorreCentavos"
   | "freteKm"
   | "fretePrecoPorKmCentavos"
-  | "impostoCentavos";
+  | "impostoCentavos"
+  | "impostoPercentual"
+  | "resultadoPercentual";
 
 export async function atualizarCampoResumoCotacao(id: string, campo: CampoResumoCotacao, valor: number): Promise<void> {
   await prisma.cotacao.update({ where: { id }, data: { [campo]: valor } });

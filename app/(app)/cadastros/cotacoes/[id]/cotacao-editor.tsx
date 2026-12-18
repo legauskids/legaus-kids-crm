@@ -69,9 +69,15 @@ export type CotacaoDetalheVM = {
   markup: number;
   adicionalCentavos: number;
   instalacaoPercentual: number;
+  /** Playground novo: instalação = torres × este valor (nulo = o % de antes). */
+  instalacaoPorTorreCentavos: number | null;
   freteKm: number;
   fretePrecoPorKmCentavos: number;
   impostoCentavos: number;
+  /** Imposto em % do total cobrado (nulo = o valor em reais digitado de antes). */
+  impostoPercentual: number | null;
+  /** Playground novo: o preço sai deste resultado líquido em % (nulo = markup, como antes). */
+  resultadoPercentual: number | null;
   criadoPorNome: string;
   criadoEm: string;
 };
@@ -380,9 +386,12 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
   const [markup, setMarkup] = useState(inicial.markup);
   const [adicionalCentavos, setAdicionalCentavos] = useState(inicial.adicionalCentavos);
   const [instalacaoPercentual, setInstalacaoPercentual] = useState(inicial.instalacaoPercentual);
+  const [instalacaoPorTorreCentavos, setInstalacaoPorTorreCentavos] = useState(inicial.instalacaoPorTorreCentavos);
   const [freteKm, setFreteKm] = useState(inicial.freteKm);
   const [fretePrecoPorKmCentavos, setFretePrecoPorKmCentavos] = useState(inicial.fretePrecoPorKmCentavos);
   const [impostoCentavos, setImpostoCentavos] = useState(inicial.impostoCentavos);
+  const [impostoPercentual, setImpostoPercentual] = useState(inicial.impostoPercentual);
+  const [resultadoPercentual, setResultadoPercentual] = useState(inicial.resultadoPercentual);
   const [novaSecao, setNovaSecao] = useState("");
   const [excluindo, startExcluir] = useTransition();
 
@@ -398,16 +407,19 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
   const resultado = useMemo(
     () =>
       calcularCotacao({
-        itens: itens.map((i) => ({ id: i.id, quantidade: i.quantidade, custoUnitarioCentavos: i.custoUnitarioCentavos })),
+        itens: itens.map((i) => ({ id: i.id, secao: i.secao, nome: i.nome, quantidade: i.quantidade, custoUnitarioCentavos: i.custoUnitarioCentavos })),
         maoDeObra,
         markup,
         adicionalCentavos,
         instalacaoPercentual,
+        instalacaoPorTorreCentavos,
         freteKm,
         fretePrecoPorKmCentavos,
         impostoCentavos,
+        impostoPercentual,
+        resultadoPercentual,
       }),
-    [itens, maoDeObra, markup, adicionalCentavos, instalacaoPercentual, freteKm, fretePrecoPorKmCentavos, impostoCentavos],
+    [itens, maoDeObra, markup, adicionalCentavos, instalacaoPercentual, instalacaoPorTorreCentavos, freteKm, fretePrecoPorKmCentavos, impostoCentavos, impostoPercentual, resultadoPercentual],
   );
 
   const resultadosPorItem = useMemo(() => {
@@ -784,24 +796,48 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
                   <LinhaResumoCalculada label="Total materiais" valorCentavos={resultado.totalMateriaisCentavos} />
                   <LinhaResumoCalculada label="Total mão de obra" valorCentavos={resultado.totalMaoDeObraCentavos} />
 
-                  <LinhaResumo label="Markup (multiplicador)">
-                    <CelulaNumero valor={markup} onSalvar={campoResumo(setMarkup, "markup")} largura="w-20" />
-                  </LinhaResumo>
-                  <LinhaResumoCalculada label="Preço venda calculado" valorCentavos={resultado.precoVendaCalculadoCentavos} />
+                  {resultadoPercentual === null && (
+                    <>
+                      <LinhaResumo label="Markup (multiplicador)">
+                        <CelulaNumero valor={markup} onSalvar={campoResumo(setMarkup, "markup")} largura="w-20" />
+                      </LinhaResumo>
+                      <LinhaResumoCalculada label="Preço venda calculado" valorCentavos={resultado.precoVendaCalculadoCentavos} />
 
-                  <LinhaResumo label="Adicional">
-                    <CelulaNumero valor={adicionalCentavos} onSalvar={campoResumo(setAdicionalCentavos, "adicionalCentavos")} tipo="reais" largura="w-24" />
-                  </LinhaResumo>
-                  <LinhaResumoCalculada label="Preço de venda total" valorCentavos={resultado.precoDeVendaTotalCentavos} />
+                      <LinhaResumo label="Adicional">
+                        <CelulaNumero valor={adicionalCentavos} onSalvar={campoResumo(setAdicionalCentavos, "adicionalCentavos")} tipo="reais" largura="w-24" />
+                      </LinhaResumo>
+                      <LinhaResumoCalculada label="Preço de venda total" valorCentavos={resultado.precoDeVendaTotalCentavos} />
+                    </>
+                  )}
 
-                  <LinhaResumo label="Instalação (%)">
-                    <CelulaNumero
-                      valor={instalacaoPercentual}
-                      onSalvar={campoResumo(setInstalacaoPercentual, "instalacaoPercentual")}
-                      largura="w-20"
-                    />
-                  </LinhaResumo>
-                  <LinhaResumoCalculada label="Preço venda com instalação" valorCentavos={resultado.precoVendaComInstalacaoCentavos} />
+                  {instalacaoPorTorreCentavos !== null ? (
+                    // Playground (pedido de 2026-12-18): torres × valor por torre, já em reais.
+                    <div className="flex items-center justify-between gap-3 py-1.5">
+                      <span className="text-xs text-muted-foreground">
+                        Instalação: {resultado.torres.toLocaleString("pt-BR")} {resultado.torres === 1 ? "torre" : "torres"} ×
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <CelulaNumero
+                          valor={instalacaoPorTorreCentavos}
+                          onSalvar={campoResumo<number>(setInstalacaoPorTorreCentavos, "instalacaoPorTorreCentavos")}
+                          tipo="reais"
+                          largura="w-20"
+                        />
+                        <span className="w-24 text-right text-xs tabular-nums text-foreground">{centavosParaReais(resultado.valorInstalacaoCentavos)}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <LinhaResumo label="Instalação (%)">
+                      <CelulaNumero
+                        valor={instalacaoPercentual}
+                        onSalvar={campoResumo(setInstalacaoPercentual, "instalacaoPercentual")}
+                        largura="w-20"
+                      />
+                    </LinhaResumo>
+                  )}
+                  {resultadoPercentual === null && (
+                    <LinhaResumoCalculada label="Preço venda com instalação" valorCentavos={resultado.precoVendaComInstalacaoCentavos} />
+                  )}
 
                   <LinhaResumo label="Frete — Km">
                     <CelulaNumero valor={freteKm} onSalvar={campoResumo(setFreteKm, "freteKm")} largura="w-20" />
@@ -816,11 +852,54 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
                   </LinhaResumo>
                   <LinhaResumoCalculada label="Valor frete" valorCentavos={resultado.valorFreteCentavos} />
 
-                  <LinhaResumo label="Imposto (R$)">
-                    <CelulaNumero valor={impostoCentavos} onSalvar={campoResumo(setImpostoCentavos, "impostoCentavos")} tipo="reais" largura="w-24" />
-                  </LinhaResumo>
+                  {impostoPercentual !== null ? (
+                    // % do total cobrado do cliente, com o valor em reais ao lado; entra nos custos.
+                    <div className="flex items-center justify-between gap-3 py-1.5">
+                      <span className="text-xs text-muted-foreground">Imposto (% do total)</span>
+                      <div className="flex items-center gap-1">
+                        <CelulaNumero valor={impostoPercentual} onSalvar={campoResumo<number>(setImpostoPercentual, "impostoPercentual")} largura="w-14" />
+                        <span className="text-xs text-muted-foreground">%</span>
+                        <span className="w-24 text-right text-xs tabular-nums text-foreground">{centavosParaReais(resultado.impostoCentavos)}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <LinhaResumo label="Imposto (R$)">
+                      <CelulaNumero valor={impostoCentavos} onSalvar={campoResumo(setImpostoCentavos, "impostoCentavos")} tipo="reais" largura="w-24" />
+                    </LinhaResumo>
+                  )}
 
                   <LinhaResumoCalculada label="Total de custos" valorCentavos={resultado.totalDeCustosCentavos} />
+
+                  {resultadoPercentual !== null && (
+                    // Pedido de 2026-12-18: o preço sai do resultado líquido desejado, depois de todas as despesas.
+                    <>
+                      <div className="flex items-center justify-between gap-3 border-t py-1.5 pt-2">
+                        <span className="text-xs text-muted-foreground">Resultado líquido desejado</span>
+                        <div className="flex items-center gap-1">
+                          <CelulaNumero valor={resultadoPercentual} onSalvar={campoResumo<number>(setResultadoPercentual, "resultadoPercentual")} largura="w-14" />
+                          <span className="text-xs text-muted-foreground">%</span>
+                        </div>
+                      </div>
+                      {resultado.resultadoImpossivel ? (
+                        <p className="py-1.5 text-xs text-destructive">Resultado + imposto chegam a 100%: não tem preço que feche. Diminua o resultado desejado.</p>
+                      ) : (
+                        <div className="flex items-center justify-between gap-3 py-1.5">
+                          <span className="text-xs text-muted-foreground">
+                            Preço de venda calculado
+                            {resultado.markupEquivalente !== null && (
+                              <span className="block text-[11px]">
+                                equivale a markup {resultado.markupEquivalente.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-xs tabular-nums text-foreground">{centavosParaReais(resultado.precoVendaCalculadoCentavos)}</span>
+                        </div>
+                      )}
+                      <LinhaResumo label="Adicional (+ ou − desconto)">
+                        <CelulaNumero valor={adicionalCentavos} onSalvar={campoResumo(setAdicionalCentavos, "adicionalCentavos")} tipo="reais" largura="w-24" />
+                      </LinhaResumo>
+                    </>
+                  )}
                   <LinhaResumoCalculada label="Total (cobrado do cliente)" valorCentavos={resultado.totalCentavos} destaque />
 
                   <div className={cn("flex items-center justify-between border-t pt-2", resultado.resultadoCentavos >= 0 ? "text-success" : "text-destructive")}>

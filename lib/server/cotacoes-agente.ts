@@ -163,9 +163,13 @@ export type MudancaDeItem = {
 export type AjusteDoResumo = {
   adicional?: number | null;
   instalacaoPercentual?: number | null;
+  /** Playground novo: reais por torre. */
+  instalacaoPorTorre?: number | null;
   freteKm?: number | null;
   fretePorKm?: number | null;
   imposto?: number | null;
+  /** Playground novo: o resultado líquido desejado, em % do total (o preço sai daqui). */
+  resultadoPercentual?: number | null;
 };
 
 /** Linha da lista padrão pelo nome ("2 escorregadores duplos", "o coqueiro custa 400"). */
@@ -243,21 +247,50 @@ export async function ajustarCotacaoDoAgente(input: {
   }
 
   if (!porItem) {
-    if (impostoPercentual !== null) avisos.push("Nessa cotação o imposto é um valor em reais no resumo — me diga quanto.");
+    // Desde 2026-12-18 as cotações novas têm imposto em % do total e instalação por torre (Playground);
+    // as de antes seguem com imposto em reais e instalação em %.
+    const impostoEmPercentual = cotacao.impostoPercentual !== null;
+    const instalacaoPorTorre = cotacao.instalacaoPorTorreCentavos !== null;
+    // Playground novo: o preço sai do resultado líquido desejado, não do markup.
+    const peloResultado = cotacao.resultadoPercentual !== null;
+    if (impostoPercentual !== null) {
+      if (impostoEmPercentual) dadosDaCotacao.impostoPercentual = impostoPercentual;
+      else avisos.push("Nessa cotação o imposto é um valor em reais no resumo — me diga quanto.");
+    }
     if (input.itens?.some((m) => m.markup != null || m.impostoPercentual != null)) avisos.push("Nessa cotação o markup é um só, o do resumo.");
     if (input.itens?.some((m) => m.frete != null || m.instalacao != null)) avisos.push("Nessa cotação frete e instalação vão no resumo (km do frete e % da instalação).");
-    if (markup !== null) dadosDaCotacao.markup = markup;
+    if (markup !== null) {
+      if (peloResultado) avisos.push(`Nessa cotação o preço sai do resultado líquido desejado (${cotacao.resultadoPercentual}%), não do markup — me diga o % de resultado.`);
+      else dadosDaCotacao.markup = markup;
+    }
     const r = input.resumo ?? {};
+    const resultado = naoNegativo(r.resultadoPercentual);
+    if (resultado !== undefined) {
+      if (!peloResultado) avisos.push("Nessa cotação o preço sai do markup — me diga o markup.");
+      else if (resultado + (cotacao.impostoPercentual ?? 0) >= 100) avisos.push("Resultado mais imposto chegam a 100%: não tem preço que feche.");
+      else dadosDaCotacao.resultadoPercentual = resultado;
+    }
     const adicional = naoNegativo(r.adicional);
     const instalacao = naoNegativo(r.instalacaoPercentual);
+    const porTorre = naoNegativo(r.instalacaoPorTorre);
     const freteKm = naoNegativo(r.freteKm);
     const fretePorKm = naoNegativo(r.fretePorKm);
     const imposto = naoNegativo(r.imposto);
     if (adicional !== undefined) dadosDaCotacao.adicionalCentavos = Math.round(adicional * 100);
-    if (instalacao !== undefined) dadosDaCotacao.instalacaoPercentual = instalacao;
+    if (instalacao !== undefined) {
+      if (instalacaoPorTorre) avisos.push(`Nessa cotação a instalação é por torre (R$ ${((cotacao.instalacaoPorTorreCentavos ?? 0) / 100).toLocaleString("pt-BR")} cada) — me diga o valor por torre.`);
+      else dadosDaCotacao.instalacaoPercentual = instalacao;
+    }
+    if (porTorre !== undefined) {
+      if (instalacaoPorTorre) dadosDaCotacao.instalacaoPorTorreCentavos = Math.round(porTorre * 100);
+      else avisos.push("Nessa cotação a instalação é um % do preço de venda — me diga o %.");
+    }
     if (freteKm !== undefined) dadosDaCotacao.freteKm = freteKm;
     if (fretePorKm !== undefined) dadosDaCotacao.fretePrecoPorKmCentavos = Math.round(fretePorKm * 100);
-    if (imposto !== undefined) dadosDaCotacao.impostoCentavos = Math.round(imposto * 100);
+    if (imposto !== undefined) {
+      if (impostoEmPercentual) avisos.push(`Nessa cotação o imposto é ${cotacao.impostoPercentual}% do total cobrado — me diga o %.`);
+      else dadosDaCotacao.impostoCentavos = Math.round(imposto * 100);
+    }
     if (input.maoDeObra?.length) {
       const lista = [...(cotacao.maoDeObra as unknown as MaoDeObraItem[])];
       for (const m of input.maoDeObra) {

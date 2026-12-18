@@ -38,15 +38,36 @@ export function valorDaMaoDeObra(m: MaoDeObraItem, itens: ItemComQuantidade[]): 
   return m.valorCentavos + (m.servicos ?? []).reduce((soma, s) => soma + totalDoServico(s, itens), 0);
 }
 
+/**
+ * Torres do Playground: a quantidade de "Madeira Plástica com Patamar" (cada
+ * torre tem um patamar), ou seja, os itens da seção Torre com "patamar" no
+ * nome — telhado, coqueiro e flor vão em cima da torre e não contam.
+ */
+export function quantidadeDeTorres(itens: { quantidade: number; secao?: string; nome?: string }[]): number {
+  const sem = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return itens.filter((i) => sem(i.secao ?? "") === "torre" && sem(i.nome ?? "").includes("patamar")).reduce((soma, i) => soma + i.quantidade, 0);
+}
+
 export type EntradaCotacao = {
-  itens: { id?: string; quantidade: number; custoUnitarioCentavos: number }[];
+  itens: { id?: string; quantidade: number; custoUnitarioCentavos: number; secao?: string; nome?: string }[];
   maoDeObra: MaoDeObraItem[];
   markup: number;
   adicionalCentavos: number;
   instalacaoPercentual: number;
+  /** Com valor (Playground, desde 2026-12-18): instalação = torres × este valor, no lugar do %. */
+  instalacaoPorTorreCentavos?: number | null;
   freteKm: number;
   fretePrecoPorKmCentavos: number;
+  /** Imposto digitado em reais (cotações de antes de 2026-12-18). */
   impostoCentavos: number;
+  /** Com valor: imposto = este % do total cobrado do cliente, no lugar do digitado. */
+  impostoPercentual?: number | null;
+  /**
+   * Com valor (Playground, desde 2026-12-18): o preço sai daqui, não do markup —
+   * sobra este % do total depois de todas as despesas (material, mão de obra,
+   * instalação, frete e imposto). A instalação vira custo, não cobrança à parte.
+   */
+  resultadoPercentual?: number | null;
 };
 
 export type ResultadoCotacao = {
@@ -54,13 +75,21 @@ export type ResultadoCotacao = {
   totalMaoDeObraCentavos: number;
   precoVendaCalculadoCentavos: number;
   precoDeVendaTotalCentavos: number;
+  /** Torres contadas (só usado na instalação por torre). */
+  torres: number;
   valorInstalacaoCentavos: number;
   precoVendaComInstalacaoCentavos: number;
   valorFreteCentavos: number;
   totalCentavos: number;
+  /** O imposto que entra nos custos: o % do total, ou o digitado. */
+  impostoCentavos: number;
   totalDeCustosCentavos: number;
   resultadoCentavos: number;
   percentualLucro: number;
+  /** Só no preço pelo resultado: o preço calculado ÷ (material + mão de obra), pra comparar com o markup antigo. */
+  markupEquivalente: number | null;
+  /** Só no preço pelo resultado: resultado + imposto (+ instalação em %) chegam a 100% e não há preço que feche. */
+  resultadoImpossivel: boolean;
 };
 
 export function calcularCotacao(entrada: EntradaCotacao): ResultadoCotacao {
@@ -69,18 +98,25 @@ export function calcularCotacao(entrada: EntradaCotacao): ResultadoCotacao {
     0,
   );
   const totalMaoDeObraCentavos = entrada.maoDeObra.reduce((soma, m) => soma + valorDaMaoDeObra(m, entrada.itens), 0);
+  if (entrada.resultadoPercentual != null) return calcularPeloResultado(entrada, totalMateriaisCentavos, totalMaoDeObraCentavos);
 
   // Preço de venda = (custo de material + mão de obra) x markup (multiplicador, ex: 1,90).
   const precoVendaCalculadoCentavos = Math.round((totalMateriaisCentavos + totalMaoDeObraCentavos) * entrada.markup);
   const precoDeVendaTotalCentavos = precoVendaCalculadoCentavos + entrada.adicionalCentavos;
-  const valorInstalacaoCentavos = Math.round(precoDeVendaTotalCentavos * (entrada.instalacaoPercentual / 100));
+  const torres = quantidadeDeTorres(entrada.itens);
+  const valorInstalacaoCentavos =
+    entrada.instalacaoPorTorreCentavos != null
+      ? Math.round(torres * entrada.instalacaoPorTorreCentavos)
+      : Math.round(precoDeVendaTotalCentavos * (entrada.instalacaoPercentual / 100));
   const precoVendaComInstalacaoCentavos = precoDeVendaTotalCentavos + valorInstalacaoCentavos;
   const valorFreteCentavos = Math.round(entrada.freteKm * entrada.fretePrecoPorKmCentavos);
   // total = valor final cobrado do cliente.
   const totalCentavos = precoVendaComInstalacaoCentavos + valorFreteCentavos;
+  // Imposto sobre o que o cliente paga (a nota): o % do total, ou o digitado.
+  const impostoCentavos = entrada.impostoPercentual != null ? Math.round(totalCentavos * (entrada.impostoPercentual / 100)) : entrada.impostoCentavos;
   // custos reais (material + mão de obra + imposto + frete) — comparado
   // contra o total cobrado pra achar o resultado/margem real.
-  const totalDeCustosCentavos = totalMateriaisCentavos + totalMaoDeObraCentavos + entrada.impostoCentavos + valorFreteCentavos;
+  const totalDeCustosCentavos = totalMateriaisCentavos + totalMaoDeObraCentavos + impostoCentavos + valorFreteCentavos;
   const resultadoCentavos = totalCentavos - totalDeCustosCentavos;
   const percentualLucro = totalCentavos > 0 ? (resultadoCentavos / totalCentavos) * 100 : 0;
 
@@ -89,13 +125,68 @@ export function calcularCotacao(entrada: EntradaCotacao): ResultadoCotacao {
     totalMaoDeObraCentavos,
     precoVendaCalculadoCentavos,
     precoDeVendaTotalCentavos,
+    torres,
     valorInstalacaoCentavos,
     precoVendaComInstalacaoCentavos,
     valorFreteCentavos,
     totalCentavos,
+    impostoCentavos,
     totalDeCustosCentavos,
     resultadoCentavos,
     percentualLucro,
+    markupEquivalente: null,
+    resultadoImpossivel: false,
+  };
+}
+
+/**
+ * Preço pelo resultado líquido (pedido de 2026-12-18: "a instalação é custo
+ * meu e deve sobrar 30% líquido, descontando todas as despesas").
+ *   custos  = material + mão de obra + instalação + frete + imposto
+ *   imposto = imposto% × total
+ *   total − custos = resultado% × total
+ * logo  total = (material + mão de obra + instalação + frete) ÷ (1 − resultado% − imposto%).
+ * O adicional mexe no total depois (desconto negativo, arredondamento) e o
+ * resultado mostra o efeito.
+ */
+function calcularPeloResultado(entrada: EntradaCotacao, totalMateriaisCentavos: number, totalMaoDeObraCentavos: number): ResultadoCotacao {
+  const torres = quantidadeDeTorres(entrada.itens);
+  const valorFreteCentavos = Math.round(entrada.freteKm * entrada.fretePrecoPorKmCentavos);
+  // Instalação por torre é valor fixo; a de % (cotação sem o valor por torre) é % do total, como o imposto.
+  const instalacaoFixaCentavos = entrada.instalacaoPorTorreCentavos != null ? Math.round(torres * entrada.instalacaoPorTorreCentavos) : 0;
+  const instalacaoFracao = entrada.instalacaoPorTorreCentavos != null ? 0 : entrada.instalacaoPercentual / 100;
+  const impostoFixoCentavos = entrada.impostoPercentual != null ? 0 : entrada.impostoCentavos;
+  const impostoFracao = entrada.impostoPercentual != null ? entrada.impostoPercentual / 100 : 0;
+
+  const custosFixosCentavos = totalMateriaisCentavos + totalMaoDeObraCentavos + instalacaoFixaCentavos + valorFreteCentavos + impostoFixoCentavos;
+  const divisor = 1 - (entrada.resultadoPercentual ?? 0) / 100 - impostoFracao - instalacaoFracao;
+  const resultadoImpossivel = divisor <= 0;
+  const precoVendaCalculadoCentavos = resultadoImpossivel ? 0 : Math.round(custosFixosCentavos / divisor);
+  const totalCentavos = precoVendaCalculadoCentavos + entrada.adicionalCentavos;
+
+  const valorInstalacaoCentavos = instalacaoFixaCentavos + Math.round(totalCentavos * instalacaoFracao);
+  const impostoCentavos = impostoFixoCentavos + Math.round(totalCentavos * impostoFracao);
+  const totalDeCustosCentavos = totalMateriaisCentavos + totalMaoDeObraCentavos + valorInstalacaoCentavos + valorFreteCentavos + impostoCentavos;
+  const resultadoCentavos = totalCentavos - totalDeCustosCentavos;
+  const baseDoMarkup = totalMateriaisCentavos + totalMaoDeObraCentavos;
+
+  return {
+    totalMateriaisCentavos,
+    totalMaoDeObraCentavos,
+    precoVendaCalculadoCentavos,
+    precoDeVendaTotalCentavos: totalCentavos,
+    torres,
+    valorInstalacaoCentavos,
+    // Instalação e frete já estão dentro do preço: nada é somado por fora.
+    precoVendaComInstalacaoCentavos: totalCentavos,
+    valorFreteCentavos,
+    totalCentavos,
+    impostoCentavos,
+    totalDeCustosCentavos,
+    resultadoCentavos,
+    percentualLucro: totalCentavos > 0 ? (resultadoCentavos / totalCentavos) * 100 : 0,
+    markupEquivalente: baseDoMarkup > 0 && !resultadoImpossivel ? precoVendaCalculadoCentavos / baseDoMarkup : null,
+    resultadoImpossivel,
   };
 }
 

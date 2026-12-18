@@ -35,9 +35,12 @@ export default async function CotacaoPage({ params }: { params: Promise<{ id: st
         markup: cotacao.markup,
         adicionalCentavos: cotacao.adicionalCentavos,
         instalacaoPercentual: cotacao.instalacaoPercentual,
+        instalacaoPorTorreCentavos: cotacao.instalacaoPorTorreCentavos,
         freteKm: cotacao.freteKm,
         fretePrecoPorKmCentavos: cotacao.fretePrecoPorKmCentavos,
         impostoCentavos: cotacao.impostoCentavos,
+        impostoPercentual: cotacao.impostoPercentual,
+        resultadoPercentual: cotacao.resultadoPercentual,
         criadoPorNome: cotacao.criadoPor.nome,
         criadoEm: cotacao.criadoEm.toISOString(),
       }}

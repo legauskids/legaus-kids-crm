@@ -68,6 +68,8 @@ export type TipoCotacaoCalculadora = "PLAYGROUND" | "KIDPLAY" | "BRINQUEDOS" | "
 export type ItemDaCalculadora = {
   /** Liga o item à lista de serviços da mão de obra. */
   id?: string;
+  /** Conta as torres do Playground (seção Torre). */
+  secao?: string;
   nome: string;
   quantidade: number;
   custoUnitarioCentavos: number;
@@ -87,9 +89,12 @@ export type CotacaoDaCalculadora = {
   markup: number;
   adicionalCentavos: number;
   instalacaoPercentual: number;
+  instalacaoPorTorreCentavos?: number | null;
   freteKm: number;
   fretePrecoPorKmCentavos: number;
   impostoCentavos: number;
+  impostoPercentual?: number | null;
+  resultadoPercentual?: number | null;
 };
 
 /** Itens que entram na conta: em Outros, todos; nas outras (com a lista padrão da planilha), só os com quantidade. */
@@ -106,6 +111,7 @@ export type TotaisDaCotacao = {
   /** Só Playground/Kidplay/Brinquedos (resumo único do projeto). */
   maoDeObraCentavos?: number;
   instalacaoCentavos?: number;
+  torres?: number;
   freteCentavos?: number;
 };
 
@@ -128,11 +134,12 @@ export function totaisDaCotacao(c: CotacaoDaCalculadora): TotaisDaCotacao {
   return {
     custoItensCentavos: r.totalMateriaisCentavos,
     vendaCentavos: r.totalCentavos,
-    impostoCentavos: c.impostoCentavos,
+    impostoCentavos: r.impostoCentavos,
     lucroCentavos: r.resultadoCentavos,
     percentualLucro: r.percentualLucro,
     maoDeObraCentavos: r.totalMaoDeObraCentavos,
     instalacaoCentavos: r.valorInstalacaoCentavos,
+    torres: r.torres,
     freteCentavos: r.valorFreteCentavos,
   };
 }
@@ -212,11 +219,21 @@ export function mensagemResumoCotacao(c: CotacaoDaCalculadora, opcoes: OpcoesRes
     const maoDeObra = c.maoDeObra.map((m) => ({ label: m.label, valor: valorDaMaoDeObra(m, c.itens) })).filter((m) => m.valor > 0);
     const detalhe = maoDeObra.length > 1 ? ` (${maoDeObra.map((m) => `${m.label.replace(/^m[ãa]o de obra\s*/i, "")} ${reais(m.valor)}`).join(" · ")})` : "";
     if (t.maoDeObraCentavos) linhas.push(`👷 Mão de obra: ${reais(t.maoDeObraCentavos)}${detalhe}`);
-    if (c.adicionalCentavos) linhas.push(`➕ Adicional: ${reais(c.adicionalCentavos)}`);
-    if (t.instalacaoCentavos) linhas.push(`🔧 Instalação (${percentual(c.instalacaoPercentual)}): ${reais(t.instalacaoCentavos)}`);
+    const peloResultado = c.resultadoPercentual != null;
+    if (c.adicionalCentavos && !peloResultado) linhas.push(`➕ Adicional: ${reais(c.adicionalCentavos)}`);
+    if (t.instalacaoCentavos) {
+      const conta = c.instalacaoPorTorreCentavos != null ? `${numero(t.torres ?? 0)} ${t.torres === 1 ? "torre" : "torres"} × ${reais(c.instalacaoPorTorreCentavos)}` : percentual(c.instalacaoPercentual);
+      linhas.push(`🔧 Instalação (${conta}): ${reais(t.instalacaoCentavos)}`);
+    }
     if (t.freteCentavos) linhas.push(`🚚 Frete (${numero(c.freteKm)} km × ${reais(c.fretePrecoPorKmCentavos)}): ${reais(t.freteCentavos)}`);
-    if (c.impostoCentavos) linhas.push(`🧾 Imposto: ${reais(c.impostoCentavos)}`);
-    linhas.push(`🏷️ Total pro cliente: *${reais(t.vendaCentavos)}* (markup ${numero(c.markup)})`);
+    if (t.impostoCentavos) linhas.push(`🧾 Imposto${c.impostoPercentual != null ? ` (${percentual(c.impostoPercentual)})` : ""}: ${reais(t.impostoCentavos)}`);
+    if (peloResultado) {
+      // Playground novo: instalação, frete e imposto são custos e o preço sai do resultado desejado.
+      if (c.adicionalCentavos) linhas.push(`➕ Adicional: ${reais(c.adicionalCentavos)}`);
+      linhas.push(`🏷️ Total pro cliente: *${reais(t.vendaCentavos)}* (preço pra sobrar ${percentual(c.resultadoPercentual ?? 0)} líquido)`);
+    } else {
+      linhas.push(`🏷️ Total pro cliente: *${reais(t.vendaCentavos)}* (markup ${numero(c.markup)})`);
+    }
   }
   linhas.push(`📈 Lucro: ${reais(t.lucroCentavos)} (${percentual(t.percentualLucro)})${semPreco.length ? " — sem os itens sem preço" : ""}`);
 

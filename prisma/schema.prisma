@@ -1033,6 +1033,16 @@ model Cotacao {
   freteKm                 Float @default(0)
   fretePrecoPorKmCentavos Int   @default(500)
   impostoCentavos         Int   @default(0)
+  // Pedido de 2026-12-18. Instalação do Playground: nº de torres × este valor
+  // (R$ 700 nas novas); nulo = a conta antiga, % de instalacaoPercentual.
+  instalacaoPorTorreCentavos Int?
+  // Imposto em % do total cobrado do cliente (7 nas novas), que entra no
+  // total de custos; nulo = o valor em reais digitado de antes (impostoCentavos).
+  impostoPercentual          Float?
+  // Resultado líquido desejado, em % do total (30 nos Playgrounds novos): o
+  // preço sai daqui em vez do markup, e a instalação vira custo. Nulo = a conta
+  // antiga, preço = (material + mão de obra) × markup.
+  resultadoPercentual        Float?
 
   criadoPorId  String
   criadoPor    User     @relation(fields: [criadoPorId], references: [id])
