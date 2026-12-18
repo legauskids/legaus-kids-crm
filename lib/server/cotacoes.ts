@@ -75,7 +75,7 @@ const ITENS_PADRAO: Record<TipoCotacao, ItemPadrao[]> = {
 };
 
 const MAO_DE_OBRA_PADRAO: Record<TipoCotacao, string[]> = {
-  PLAYGROUND: ["Mão de obra Fundisa"],
+  PLAYGROUND: ["Mão de obra TL/Leandro"],
   KIDPLAY: ["Mão de obra TL", "Mão de obra Estofador"],
   BRINQUEDOS: ["Mão de obra"],
   // OUTROS não usa resumo compartilhado — cada item calcula seu próprio
