@@ -101,7 +101,9 @@ export function listConversas(input: { escopo: EscopoConversa; setorId?: string;
       contato: true,
       setor: true,
       atendente: true,
-      mensagens: { orderBy: { enviadaEm: "desc" }, take: 1 },
+      // Sem os bytes do anexo: a tela recarrega a cada 4 s e só usa o texto. Com eles,
+      // cada recarga puxava uns 26 MB do banco (168 GB num dia, aviso do Neon de 2026-12-18).
+      mensagens: { orderBy: { enviadaEm: "desc" }, take: 1, omit: { anexoBytes: true } },
     },
     orderBy: { updatedAt: "desc" },
   });
@@ -114,7 +116,8 @@ export function getConversaDetalhada(conversaId: string) {
       contato: true,
       setor: true,
       atendente: true,
-      mensagens: { orderBy: { enviadaEm: "asc" }, include: { autor: true } },
+      // Sem os bytes do anexo (a tela abre o anexo pelo anexoUrl): ver listConversas.
+      mensagens: { orderBy: { enviadaEm: "asc" }, include: { autor: true }, omit: { anexoBytes: true } },
       notas: { orderBy: { criadaEm: "desc" }, include: { autor: true } },
       mensagensAgendadas: { orderBy: { agendadaPara: "asc" }, omit: { anexoBytes: true } },
     },

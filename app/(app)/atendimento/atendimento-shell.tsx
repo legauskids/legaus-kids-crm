@@ -56,9 +56,18 @@ export function AtendimentoShell({
   // navegar ou fazer alguma ação manual, nunca sozinha. router.refresh()
   // busca os dados de novo sem recarregar a página inteira (mantém o
   // estado local, tipo o painelAberto).
+  // Só com a tela na frente: aba no fundo ou janela minimizada não fica
+  // puxando o banco o dia inteiro. Ao voltar pra aba, atualiza na hora.
   useEffect(() => {
-    const intervalo = setInterval(() => router.refresh(), 4000);
-    return () => clearInterval(intervalo);
+    const atualizar = () => {
+      if (document.visibilityState === "visible") router.refresh();
+    };
+    const intervalo = setInterval(atualizar, 4000);
+    document.addEventListener("visibilitychange", atualizar);
+    return () => {
+      clearInterval(intervalo);
+      document.removeEventListener("visibilitychange", atualizar);
+    };
   }, [router]);
 
   return (
