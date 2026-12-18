@@ -6,7 +6,7 @@ import { buscarCotacoesSimilar } from "@/lib/server/busca-similar";
 import { diaBrasilia } from "@/lib/utils/brasilia";
 import { campoDeTexto, normalizarBusca } from "@/lib/utils/cotacao-fornecedor";
 import { escolherPreco, itensUsados, mesmaUnidade, mensagemResumoCotacao, type OpcoesResumo, type PrecoDaBase } from "@/lib/utils/cotacao-agente";
-import type { MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
+import { flangeParaAjustar, type MaoDeObraItem } from "@/lib/utils/cotacao-precificacao";
 
 // O agente monta a cotação da calculadora (Cadastros → Cotações) com o custo
 // da base de preços — pedido de 2026-12-01. Sempre no modo "por item"
@@ -311,6 +311,8 @@ export async function ajustarCotacaoDoAgente(input: {
     avisos.push("A cotação por item não tem mão de obra separada — entra como um item.");
   }
 
+  // Regra das flanges (2026-12-18): os tubos de ligação mexidos aqui fazem a flange acompanhar (2 por tubo).
+  const tubosMexidos: NonNullable<typeof cotacao>["itens"] = [];
   await prisma.$transaction(async (tx) => {
     for (const m of input.itens ?? []) {
       const atual = usados[m.item - 1];
@@ -322,6 +324,7 @@ export async function ajustarCotacaoDoAgente(input: {
         // Na lista padrão a linha fica (só zera a quantidade); o que o agente incluiu sai.
         if (porItem || atual.secao === SECAO_DO_AGENTE) await tx.cotacaoItem.delete({ where: { id: atual.id } });
         else await tx.cotacaoItem.update({ where: { id: atual.id }, data: { quantidade: 0 } });
+        tubosMexidos.push(atual);
         continue;
       }
       const dados: Prisma.CotacaoItemUpdateInput = {};
@@ -343,7 +346,10 @@ export async function ajustarCotacaoDoAgente(input: {
         if (frete !== undefined) dados.freteCentavos = Math.round(frete * 100);
         if (instalacao !== undefined) dados.instalacaoCentavos = Math.round(instalacao * 100);
       }
-      if (Object.keys(dados).length) await tx.cotacaoItem.update({ where: { id: atual.id }, data: dados });
+      if (Object.keys(dados).length) {
+        await tx.cotacaoItem.update({ where: { id: atual.id }, data: dados });
+        tubosMexidos.push(atual);
+      }
     }
     for (const l of linhasPedidas) {
       if (porItem) {
@@ -364,7 +370,15 @@ export async function ajustarCotacaoDoAgente(input: {
       const custo = naoNegativo(l.custoUnitario);
       if (quantidade !== undefined) dados.quantidade = quantidade;
       if (custo !== undefined) dados.custoUnitarioCentavos = Math.round(custo * 100);
-      if (Object.keys(dados).length) await tx.cotacaoItem.update({ where: { id: achada.id }, data: dados });
+      if (Object.keys(dados).length) {
+        await tx.cotacaoItem.update({ where: { id: achada.id }, data: dados });
+        tubosMexidos.push(achada);
+      }
+    }
+    if (!porItem && tubosMexidos.length) {
+      const itensAgora = await tx.cotacaoItem.findMany({ where: { cotacaoId: cotacao.id }, select: { id: true, secao: true, nome: true, quantidade: true } });
+      const ajuste = flangeParaAjustar(itensAgora, tubosMexidos);
+      if (ajuste) await tx.cotacaoItem.update({ where: { id: ajuste.flange.id }, data: { quantidade: ajuste.quantidade } });
     }
     const novos = itensNovos
       .map((p, n) => calcularItem(p, base, usados.length + n + 1, avisos))

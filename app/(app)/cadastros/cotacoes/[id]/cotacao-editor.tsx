@@ -11,6 +11,7 @@ import { centavosParaReais } from "@/lib/utils/money";
 import {
   calcularCotacao,
   calcularItemPorItem,
+  flangeParaAjustar,
   quantidadeDoServico,
   totalDoServico,
   valorDaMaoDeObra,
@@ -459,7 +460,16 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
   }, [resultadosPorItem]);
 
   function salvarItem(id: string, campo: CampoItemCotacao, valor: string | number) {
-    setItens((atual) => atual.map((i) => (i.id === id ? { ...i, [campo]: valor } : i)));
+    const antes = itens.find((i) => i.id === id);
+    let novos = itens.map((i) => (i.id === id ? { ...i, [campo]: valor } : i));
+    // Regra das flanges (2026-12-18): mexeu num tubo de ligação, a flange acompanha — 2 por tubo.
+    const depois = novos.find((i) => i.id === id);
+    const ajuste = !modoPorItem && antes && depois && campo !== "custoUnitarioCentavos" ? flangeParaAjustar(novos, [antes, depois]) : null;
+    if (ajuste) {
+      novos = novos.map((i) => (i.id === ajuste.flange.id ? { ...i, quantidade: ajuste.quantidade } : i));
+      atualizarItemCotacaoAction(ajuste.flange.id, "quantidade", ajuste.quantidade);
+    }
+    setItens(novos);
     atualizarItemCotacaoAction(id, campo, valor);
   }
 
@@ -686,7 +696,12 @@ export function CotacaoEditor({ cotacao: inicial }: { cotacao: CotacaoDetalheVM 
                             <CelulaTexto valor={item.nome} onSalvar={(v) => salvarItem(item.id, "nome", v)} />
                           </td>
                           <td className="px-2 py-1">
-                            <CelulaNumero valor={item.quantidade} onSalvar={(v) => salvarItem(item.id, "quantidade", v)} largura="w-20" />
+                            <CelulaNumero
+                              key={`q-${item.quantidade}`}
+                              valor={item.quantidade}
+                              onSalvar={(v) => salvarItem(item.id, "quantidade", v)}
+                              largura="w-20"
+                            />
                           </td>
                           <td className="px-2 py-1">
                             <CelulaNumero

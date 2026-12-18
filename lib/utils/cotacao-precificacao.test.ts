@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularCotacao, quantidadeDeTorres, totalDoServico, valorDaMaoDeObra, type MaoDeObraItem } from "./cotacao-precificacao";
+import { calcularCotacao, flangeParaAjustar, flangesDosTubos, quantidadeDeTorres, totalDoServico, valorDaMaoDeObra, type MaoDeObraItem } from "./cotacao-precificacao";
 import { mensagemResumoCotacao, type CotacaoDaCalculadora } from "./cotacao-agente";
 
 const itens = [
@@ -123,6 +123,27 @@ describe("lista de serviços da mão de obra", () => {
 
     // Sem resultado desejado (todas as cotações de antes): o markup continua mandando.
     expect(calcularCotacao({ ...entrada, resultadoPercentual: null }).precoVendaCalculadoCentavos).toBe(570000);
+  });
+
+  it("regra das flanges: 2 por tubo de ligação", () => {
+    const itens = [
+      { id: "reto", secao: "Conexão", nome: "Tubo Reto", quantidade: 1 },
+      { id: "curvo", secao: "Conexão", nome: "Tubo Curvo", quantidade: 1 },
+      { id: "flange", secao: "Conexão", nome: "Flange Unidade", quantidade: 0 },
+      // Escorregador Tubo é descida, não tubo de ligação.
+      { id: "tobogã", secao: "Descidas", nome: "Escorregador Tubo", quantidade: 1 },
+      { id: "ponte", secao: "Conexão", nome: "Ponte Reta", quantidade: 1 },
+    ];
+    expect(flangesDosTubos(itens)).toBe(4);
+    // Mexeu num tubo: a flange vai pra 2 por tubo.
+    expect(flangeParaAjustar(itens, [itens[0]])).toEqual({ flange: itens[2], quantidade: 4 });
+    // Mexeu em outra coisa: a flange fica como está (pode ter sido ajustada à mão).
+    expect(flangeParaAjustar(itens, [itens[3], itens[4]])).toBeNull();
+    // Já certa: nada a mudar.
+    expect(flangeParaAjustar(itens.map((i) => (i.id === "flange" ? { ...i, quantidade: 4 } : i)), [itens[0]])).toBeNull();
+    // Tubo zerado: flange zera.
+    const semTubo = itens.map((i) => (i.id === "reto" || i.id === "curvo" ? { ...i, quantidade: 0 } : i.id === "flange" ? { ...i, quantidade: 4 } : i));
+    expect(flangeParaAjustar(semTubo, [semTubo[0]])?.quantidade).toBe(0);
   });
 
   it("o resumo do agente mostra a mão de obra com a lista", () => {

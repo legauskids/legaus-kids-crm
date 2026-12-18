@@ -44,8 +44,40 @@ export function valorDaMaoDeObra(m: MaoDeObraItem, itens: ItemComQuantidade[]): 
  * nome — telhado, coqueiro e flor vão em cima da torre e não contam.
  */
 export function quantidadeDeTorres(itens: { quantidade: number; secao?: string; nome?: string }[]): number {
-  const sem = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  return itens.filter((i) => sem(i.secao ?? "") === "torre" && sem(i.nome ?? "").includes("patamar")).reduce((soma, i) => soma + i.quantidade, 0);
+  return itens.filter((i) => semAcento(i.secao) === "torre" && semAcento(i.nome).includes("patamar")).reduce((soma, i) => soma + i.quantidade, 0);
+}
+
+const semAcento = (t: string | undefined) => (t ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** Regra do Marcos (2026-12-18): todo tubo de ligação leva 2 flanges. */
+export const FLANGES_POR_TUBO = 2;
+
+type ItemDaConexao = { quantidade: number; secao?: string; nome?: string };
+
+/** Tubo de ligação: "Tubo Reto" ou "Tubo Curvo" da seção Conexão (o Escorregador Tubo é descida, não conta). */
+export function ehTuboDeLigacao(item: ItemDaConexao): boolean {
+  return semAcento(item.secao) === "conexao" && semAcento(item.nome).startsWith("tubo");
+}
+
+export function ehFlange(item: ItemDaConexao): boolean {
+  return semAcento(item.secao) === "conexao" && semAcento(item.nome).includes("flange");
+}
+
+/** Quantas flanges os tubos de ligação pedem: 2 por tubo. */
+export function flangesDosTubos(itens: ItemDaConexao[]): number {
+  return itens.filter(ehTuboDeLigacao).reduce((soma, i) => soma + i.quantidade, 0) * FLANGES_POR_TUBO;
+}
+
+/**
+ * Mexeu num tubo de ligação: a flange (a única linha de flange da cotação) passa a ter 2 por tubo.
+ * Devolve a linha da flange e a quantidade nova, ou null quando não há o que mudar.
+ */
+export function flangeParaAjustar<T extends ItemDaConexao & { id: string }>(itens: T[], alterados: T[]): { flange: T; quantidade: number } | null {
+  if (!alterados.some(ehTuboDeLigacao)) return null;
+  const flanges = itens.filter(ehFlange);
+  if (flanges.length !== 1) return null;
+  const quantidade = flangesDosTubos(itens);
+  return flanges[0].quantidade === quantidade ? null : { flange: flanges[0], quantidade };
 }
 
 export type EntradaCotacao = {
