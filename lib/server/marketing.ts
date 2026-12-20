@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { renderizarArte, tratarFoto } from "@/lib/server/postagem-render";
 import { localizarBrinquedos } from "@/lib/server/enquadramento";
 import { editarFotoComIA } from "@/lib/server/foto-ia";
+import { exigirArteEditavel, exigirArteEditavelPelaArte } from "@/lib/server/arte-pronta-trava";
 import {
   enquadrarArte,
   montarArtes,
@@ -95,6 +96,7 @@ export async function criarPostagem(d: DadosNovaPostagem) {
 /** Uma foto por vez (o limite de envio da Vercel é ~4,5 MB por chamada). */
 /** ordemFixa: quem manda várias fotos ao mesmo tempo diz a posição de cada uma (contar daria corrida). */
 export async function adicionarFoto(postagemId: string, original: Buffer, mime: string, ordemFixa?: number) {
+  await exigirArteEditavel(postagemId);
   const tratada = await tratarFoto(original);
   const ordem = ordemFixa ?? (await prisma.postagemImagem.count({ where: { postagemId } }));
   return prisma.postagemImagem.create({
@@ -133,6 +135,7 @@ export function textosDaPostagem(p: { textos: Prisma.JsonValue; conteudo: Conteu
  * pro padrão. O JPEG de cada arte é desenhado depois (imagemDaArte).
  */
 export async function montarArtesDaPostagem(postagemId: string) {
+  await exigirArteEditavel(postagemId);
   const p = await prisma.postagem.findUniqueOrThrow({
     where: { id: postagemId },
     select: { conteudo: true, produto: true, textos: true, status: true, imagens: { orderBy: { ordem: "asc" }, select: { id: true, largura: true, altura: true, videoId: true } } },
@@ -300,6 +303,7 @@ export async function atualizarTextosPostagem(postagemId: string, textos: Textos
  * capa. Post aprovado volta pra revisão.
  */
 export async function trocarFotosPorSlide(postagemId: string, porSlide: FotosPorSlide): Promise<{ slides: number; foraDoCarrossel: number }> {
+  await exigirArteEditavel(postagemId);
   const p = await prisma.postagem.findUniqueOrThrow({
     where: { id: postagemId },
     select: {
@@ -347,6 +351,7 @@ export function listarPostagens() {
       id: true,
       numero: true,
       conteudo: true,
+      artePronta: true,
       status: true,
       headline: true,
       cliente: true,
@@ -368,6 +373,7 @@ export function buscarPostagem(id: string) {
       id: true,
       numero: true,
       conteudo: true,
+      artePronta: true,
       status: true,
       legenda: true,
       produto: true,
@@ -430,6 +436,7 @@ export async function buscarArteParaEditor(arteId: string) {
  * aprovado volta pra revisão: o que foi aprovado mudou.
  */
 export async function salvarDadosArte(arteId: string, enviada: Partial<DadosArte>, alvosDoServidor?: Map<string, AlvoFoto | null>) {
+  await exigirArteEditavelPelaArte(arteId);
   const arte = await prisma.postagemArte.findUniqueOrThrow({
     where: { id: arteId },
     select: { dados: true, postagemId: true, postagem: { select: { status: true, imagens: { select: { id: true, videoId: true } } } } },
@@ -526,6 +533,7 @@ export type MudancaEnquadramento = { ordem: number; foto: number; antes: { fx: n
  * que mudou, pra contar ao Marcos.
  */
 export async function enquadrarBrinquedosNasArtes(postagemId: string, ordens?: number[]): Promise<{ mudancas: MudancaEnquadramento[]; semBrinquedo: number[] }> {
+  await exigirArteEditavel(postagemId);
   const p = await prisma.postagem.findUniqueOrThrow({
     where: { id: postagemId },
     select: {
@@ -574,6 +582,7 @@ async function redesenharArtesDasFotos(postagemId: string, imagemIds: string[]):
  * guardada (restaurarFotosOriginais). Leva ~1 min por foto, em paralelo.
  */
 export async function editarFotosComIA(input: { postagemId: string; imagemIds: string[]; instrucao: string }): Promise<{ editadas: number[]; falhas: string[]; artes: string[] }> {
+  await exigirArteEditavel(input.postagemId);
   // Quadro de vídeo não passa por edição de IA: mudaria só o quadro, não o vídeo.
   const fotos = await prisma.postagemImagem.findMany({
     where: { postagemId: input.postagemId, id: { in: input.imagemIds }, videoId: null },
@@ -596,6 +605,7 @@ export async function editarFotosComIA(input: { postagemId: string; imagemIds: s
 
 /** Volta as fotos ao original (só a correção leve de luz e cor), desfazendo edição por IA. */
 export async function restaurarFotosOriginais(postagemId: string, imagemIds: string[]): Promise<number> {
+  await exigirArteEditavel(postagemId);
   const fotos = await prisma.postagemImagem.findMany({ where: { postagemId, id: { in: imagemIds }, videoId: null }, select: { id: true, imagemOriginal: true } });
   for (const f of fotos) {
     const tratada = await tratarFoto(Buffer.from(f.imagemOriginal));

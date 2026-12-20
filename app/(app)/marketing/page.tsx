@@ -59,9 +59,9 @@ export default async function MarketingPage() {
                       <span className="text-xs text-muted-foreground">#{p.numero}</span>
                       <Badge variant={VARIANTE_STATUS_POSTAGEM[p.status]}>{ROTULO_STATUS_POSTAGEM[p.status]}</Badge>
                     </div>
-                    <p className="truncate text-sm font-medium">{p.headline || ROTULO_CONTEUDO[p.conteudo]}</p>
+                    <p className="truncate text-sm font-medium">{p.headline || (p.artePronta ? "Arte pronta" : ROTULO_CONTEUDO[p.conteudo])}</p>
                     <p className="truncate text-xs text-muted-foreground">
-                      {ROTULO_CONTEUDO[p.conteudo]}
+                      {p.artePronta ? "Arte pronta" : ROTULO_CONTEUDO[p.conteudo]}
                       {p.cidade ? ` · ${p.cidade}` : ""} · {p.criadoEm.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}
                     </p>
                     {(p.agendadaPara || p.publicadaEm) && (

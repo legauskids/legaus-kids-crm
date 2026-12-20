@@ -9,6 +9,9 @@ import { inicioDoPeriodo, versaoVigente } from "@/lib/utils/compromissos";
 import { prisma } from "@/lib/db";
 import { metaConfigurada, resumoDaConexao } from "@/lib/server/meta";
 import { MetaTab } from "@/app/(app)/configuracoes/meta-tab";
+import { ClaudeDuetCard } from "@/app/(app)/configuracoes/claude-duet-card";
+import { situacaoTokenClaudeDuet } from "@/lib/server/arte-pronta";
+import { URL_BASE } from "@/lib/constants/app";
 
 const ABAS = [
   { id: "compromissos", label: "Compromissos", href: "/configuracoes?aba=compromissos" },
@@ -113,8 +116,9 @@ async function CompromissosTabData() {
 }
 
 async function MetaTabData() {
-  const conexao = await resumoDaConexao();
+  const [conexao, tokenDuet] = await Promise.all([resumoDaConexao(), situacaoTokenClaudeDuet()]);
   return (
+    <div className="space-y-6">
     <MetaTab
       appConfigurado={metaConfigurada()}
       conexao={
@@ -130,5 +134,10 @@ async function MetaTabData() {
           : null
       }
     />
+    <ClaudeDuetCard
+      situacao={tokenDuet ? { criadoEm: tokenDuet.criadoEm.toISOString(), ultimoUsoEm: tokenDuet.ultimoUsoEm?.toISOString() ?? null } : null}
+      endereco={`${URL_BASE}/api/integracoes/marketing/arte-pronta`}
+    />
+    </div>
   );
 }

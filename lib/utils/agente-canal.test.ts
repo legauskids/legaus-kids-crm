@@ -39,6 +39,11 @@ describe("lerBotao", () => {
     expect(lerBotao(`an:${DESPESA}:${DESPESA}`)).toMatchObject({ tipo: "aviso-negocio" });
     expect(lerBotao(`ax:${DESPESA}`)).toMatchObject({ tipo: "aviso-ignorar" });
   });
+  it("cancelar o agendamento da arte pronta", () => {
+    expect(lerBotao(`apc:${DESPESA}`)).toEqual({ tipo: "arte-pronta-cancelar", postagemId: DESPESA });
+    expect(lerBotao(`apc:${DESPESA}:extra`)).toBeNull();
+    expect(Buffer.byteLength(`apc:${DESPESA}`)).toBeLessThanOrEqual(LIMITE_DADOS_BOTAO);
+  });
   it("lixo ou partes a mais não viram pedido", () => {
     expect(lerBotao(null)).toBeNull();
     expect(lerBotao("")).toBeNull();

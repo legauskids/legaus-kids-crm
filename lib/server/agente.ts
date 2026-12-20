@@ -7200,6 +7200,15 @@ export async function processarBotaoAgente(input: { identificador: string; usuar
     return r ? { resposta: r.mensagem } : null;
   }
 
+  // "Cancelar agendamento" do aviso da arte pronta do Claude Duet (2026-12-20).
+  if (pedido.tipo === "arte-pronta-cancelar") {
+    const usuario = await prisma.user.findUnique({ where: { id: input.usuarioId }, select: { isAdmin: true, permissoes: true } });
+    if (!usuario || !moduloPermitido(usuario, "marketing")) return { resposta: "Você não tem acesso ao Marketing." };
+    // Import na hora: arte-pronta usa o telegram, que usa este arquivo.
+    const { cancelarAgendamentoDaArtePronta } = await import("@/lib/server/arte-pronta");
+    return { resposta: await cancelarAgendamentoDaArtePronta(pedido.postagemId) };
+  }
+
   // "Já paguei" do aviso diário: não é de uma conversa, então confere o acesso ao Financeiro.
   if (pedido.tipo === "paguei" || pedido.tipo === "paguei-ligar") {
     const usuario = await prisma.user.findUnique({ where: { id: input.usuarioId }, select: { isAdmin: true, permissoes: true } });

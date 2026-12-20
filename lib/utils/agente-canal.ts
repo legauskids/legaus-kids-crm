@@ -45,6 +45,8 @@ export const LIMITE_DADOS_BOTAO = 64;
  *   ju:<contaId>                      desfazer o pagamento
  * Cotações de fornecedores (2026-11-24):
  *   cfx:<cotacaoId>                   apagar a cotação que acabou de ser salva
+ * Arte pronta do Claude Duet (2026-12-20):
+ *   apc:<postagemId>                  cancelar o agendamento do post
  */
 export type PedidoBotao =
   | { tipo: "despesa"; acao: "ok" | "co" | "x" | "ng" | "vc" | "vg" | "re" | "u" | "ou"; despesaId: string }
@@ -62,7 +64,8 @@ export type PedidoBotao =
   | { tipo: "pagamento-nao"; despesaId: string }
   | { tipo: "paguei"; acao: "jp" | "jh" | "ju"; contaId: string }
   | { tipo: "paguei-ligar"; contaId: string; despesaId: string }
-  | { tipo: "cotacao-apagar"; cotacaoId: string };
+  | { tipo: "cotacao-apagar"; cotacaoId: string }
+  | { tipo: "arte-pronta-cancelar"; postagemId: string };
 
 const ACOES_DESPESA = new Set(["ok", "co", "x", "ng", "vc", "vg", "re", "u", "ou"]);
 const ACOES_CONTA = new Set(["ok", "co", "x", "ng", "vc", "vg", "re"]);
@@ -108,6 +111,8 @@ export function lerBotao(dados: string | null | undefined): PedidoBotao | null {
       return partes.length === 3 && ok(a, b) ? { tipo: "paguei-ligar", contaId: a, despesaId: b } : null;
     case "cfx":
       return partes.length === 2 && ok(a) ? { tipo: "cotacao-apagar", cotacaoId: a } : null;
+    case "apc":
+      return partes.length === 2 && ok(a) ? { tipo: "arte-pronta-cancelar", postagemId: a } : null;
     default:
       return null;
   }

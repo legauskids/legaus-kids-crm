@@ -61,7 +61,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-bold tracking-tight text-foreground">
-            Post #{p.numero} · {ROTULO_CONTEUDO[p.conteudo]}
+            Post #{p.numero} · {p.artePronta ? "Arte pronta" : ROTULO_CONTEUDO[p.conteudo]}
           </h1>
           <Badge variant={VARIANTE_STATUS_POSTAGEM[p.status]}>{ROTULO_STATUS_POSTAGEM[p.status]}</Badge>
         </div>
@@ -81,6 +81,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           id: p.id,
           numero: p.numero,
           conteudo: p.conteudo,
+          artePronta: p.artePronta,
           status: p.status,
           legenda: p.legenda ?? "",
           temLegenda: !SO_STORY.includes(p.conteudo),

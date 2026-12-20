@@ -869,6 +869,11 @@ model Postagem {
   // Vídeos no post (pedido de 2026-12-05): chat do Telegram que pediu o post
   // e recebe cada vídeo com a marca quando fica pronto (vazio = não manda).
   avisoTelegram       String?
+  // Arte pronta (pedido de 2026-12-20): a imagem veio pronta, feita fora do
+  // CRM (o Claude Duet manda por /api/integracoes/marketing/arte-pronta), e
+  // sai exatamente como veio — sem correção de cor, sem título/selos/logo por
+  // cima, e o CRM não redesenha (lib/server/arte-pronta.ts).
+  artePronta          Boolean          @default(false)
   negocioId           String?
   negocio             Negocio?         @relation(fields: [negocioId], references: [id], onDelete: SetNull)
   criadoPorId         String
@@ -1786,4 +1791,16 @@ model ConexaoMeta {
   verificadoEm     DateTime?
   erro             String?
   atualizadoEm     DateTime  @updatedAt
+}
+
+// Tokens de integrações de fora do CRM (pedido de 2026-12-20: o Claude Duet,
+// numa sessão na nuvem, manda artes prontas pro Marketing). Só o hash fica no
+// banco; o token aparece uma vez, quando o administrador gera em Configurações.
+// Gerar de novo troca o token (o antigo para na hora); desligar apaga a linha.
+model TokenIntegracao {
+  id          String    @id // "claude-duet"
+  hash        String    @unique
+  criadoEm    DateTime  @default(now())
+  criadoPorId String?
+  ultimoUsoEm DateTime?
 }

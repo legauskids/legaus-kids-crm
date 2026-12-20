@@ -32,6 +32,8 @@ type PostVM = {
   id: string;
   numero: number;
   conteudo: ConteudoPostagem;
+  /** Arte pronta do Claude Duet (2026-12-20): sai como veio — nada aqui redesenha. */
+  artePronta: boolean;
   status: StatusPostagem;
   legenda: string;
   temLegenda: boolean;
@@ -52,7 +54,7 @@ function urlArte(a: ArteVM, baixar = false) {
  * A arte é desenhada no servidor na primeira vez que abre — mostra "desenhando" até chegar.
  * Arte com vídeo do post: o vídeo com a marca quando fica pronto; até lá, a arte parada com o aviso.
  */
-function Arte({ arte, rotulo, postId }: { arte: ArteVM; rotulo: string; postId: string }) {
+function Arte({ arte, rotulo, postId, podeAjustar = true }: { arte: ArteVM; rotulo: string; postId: string; podeAjustar?: boolean }) {
   const [carregada, setCarregada] = useState(false);
   const story = arte.formato === "STORY";
   const video = arte.video?.doPost ? arte.video : null;
@@ -85,10 +87,12 @@ function Arte({ arte, rotulo, postId }: { arte: ArteVM; rotulo: string; postId: 
           {rotulo}
         </span>
         <span className="flex items-center gap-2.5">
-          <Link href={`/marketing/${postId}/arte/${arte.id}`} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-            <Move className="size-3.5" />
-            Ajustar
-          </Link>
+          {podeAjustar && (
+            <Link href={`/marketing/${postId}/arte/${arte.id}`} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+              <Move className="size-3.5" />
+              Ajustar
+            </Link>
+          )}
           <a href={video?.pronto ? `${video.url}&baixar=1` : urlArte(arte, true)} className="inline-flex items-center gap-1 hover:text-foreground">
             <Download className="size-3.5" />
             Baixar
@@ -155,9 +159,9 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">
-            {reels ? "Reels e story" : post.conteudo === "INSTALACAO" || post.conteudo === "TBT" ? "Story" : `Carrossel (${feed.length})`}
+            {post.artePronta ? (stories.length ? "Story" : "Feed") : reels ? "Reels e story" : post.conteudo === "INSTALACAO" || post.conteudo === "TBT" ? "Story" : `Carrossel (${feed.length})`}
           </h2>
-          {post.conteudo === "ENTREGA" && (
+          {post.conteudo === "ENTREGA" && !post.artePronta && (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               Fotos por slide:
               {([1, 2] as const).map((n) => (
@@ -183,21 +187,30 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
         </div>
         <div className="flex gap-3 overflow-x-auto pb-2">
           {feed.map((a, i) => (
-            <Arte key={a.id} arte={a} postId={post.id} rotulo={i === 0 ? "1 · Capa" : `${i + 1} · Slide`} />
+            <Arte key={a.id} arte={a} postId={post.id} podeAjustar={!post.artePronta} rotulo={post.artePronta ? "Feed" : i === 0 ? "1 · Capa" : `${i + 1} · Slide`} />
           ))}
           {stories.map((a) => (
             // Com o número: é assim que o assistente chama cada arte ("arte 4").
-            <Arte key={a.id} arte={a} postId={post.id} rotulo={reels ? "Reels + story" : post.artes.length > 1 ? `${a.ordem + 1} · Story` : "Story"} />
+            <Arte key={a.id} arte={a} postId={post.id} podeAjustar={!post.artePronta} rotulo={reels ? "Reels + story" : post.artes.length > 1 ? `${a.ordem + 1} · Story` : "Story"} />
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Toque numa arte pra ver em tamanho real, ou em Ajustar pra arrastar título, selos, logo e enquadrar as fotos.</p>
+        <p className="text-xs text-muted-foreground">
+          {post.artePronta
+            ? "Arte pronta que veio do Claude Duet: sai exatamente como está, sem correção de cor nem nada por cima. Pra mudar, mande uma arte nova."
+            : "Toque numa arte pra ver em tamanho real, ou em Ajustar pra arrastar título, selos, logo e enquadrar as fotos."}
+        </p>
       </section>
 
       <VideosDoPost videos={post.videos} comMusica={Boolean(post.musicaId)} bloqueado={saiu} />
 
-      <AssistentePost postId={post.id} historico={historico} temLegenda={post.temLegenda} />
+      {!post.artePronta && <AssistentePost postId={post.id} historico={historico} temLegenda={post.temLegenda} />}
 
       <section className="grid gap-6 lg:grid-cols-2">
+        {post.artePronta ? (
+          <div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+            Arte pronta: o CRM não refaz os textos nem a arte deste post. Se precisar mudar, cancele o agendamento e mande a arte nova pelo Claude Duet.
+          </div>
+        ) : (
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <h2 className="text-sm font-semibold">Textos das artes</h2>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -259,6 +272,7 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
             Refazer as artes
           </Button>
         </div>
+        )}
 
         {post.temLegenda ? (
           <div className="space-y-3 rounded-xl border bg-card p-4">
@@ -269,6 +283,7 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
                 {acao === "legenda" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
                 Salvar
               </Button>
+              {!post.artePronta && (
               <Button
                 variant="outline"
                 disabled={pending}
@@ -283,6 +298,7 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
                 {acao === "ia" ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
                 Gerar outra com IA
               </Button>
+              )}
               <Button
                 variant="ghost"
                 onClick={() => {
@@ -299,7 +315,7 @@ export function PostDetalhe({ post, historico, conexao }: { post: PostVM; histor
         )}
       </section>
 
-      {(stories.length > 0 || post.videos.length > 0) && !saiu && !storyJaSaiu && (
+      {(stories.length > 0 || post.videos.length > 0) && !saiu && !storyJaSaiu && !post.artePronta && (
         <MusicaDoStory postId={post.id} status={post.status} musicas={post.musicas} musicaId={post.musicaId} previas={post.previasVideo} />
       )}
 
