@@ -356,10 +356,20 @@ async function aplicacoesParaPdf(originais: Uint8Array[], n: Nitidez): Promise<B
   return fotos.flatMap((f) => (f ? [f] : []));
 }
 
-/** Um PDF com os produtos na ordem pedida, um por página; catalogo = a linha, que dá nome ao PDF. */
+/**
+ * Um PDF com os produtos na ordem pedida, um por página; catalogo = a linha,
+ * que dá nome ao PDF. valores troca o preço de cada produto (por id) só no
+ * PDF — o da cotação, no PDF das cotações (2026-12-21) —, sem mexer no cadastro.
+ */
 export async function gerarPdfProdutos(
   produtoIds: string[],
-  opcoes?: { ocultarValor?: boolean; catalogo?: string | null },
+  opcoes?: {
+    ocultarValor?: boolean;
+    catalogo?: string | null;
+    valores?: Map<string, number>;
+    titulo?: string;
+    nomeArquivo?: string;
+  },
 ): Promise<{ buffer: Buffer; nomeArquivo: string }> {
   const ids = [...new Set(produtoIds)];
   if (ids.length === 0) throw new Error("Nenhum produto escolhido.");
@@ -399,7 +409,9 @@ export async function gerarPdfProdutos(
     renderToBuffer(
       <Document
         title={
-          catalogo
+          opcoes?.titulo
+            ? opcoes.titulo
+            : catalogo
             ? `${tituloCatalogo(catalogo)} — ${EMPRESA.nomeFantasia}`
             : produtos.length === 1
               ? produtos[0].nome
@@ -414,7 +426,7 @@ export async function gerarPdfProdutos(
               codigo: p.codigo,
               categoria: p.categoria,
               descricao: p.descricao,
-              valorCentavos: p.valorCentavos,
+              valorCentavos: opcoes?.valores?.get(p.id) ?? p.valorCentavos,
               foto: fotos[i],
               aplicacoes: aplicacoes[i],
             }}
@@ -449,7 +461,9 @@ export async function gerarPdfProdutos(
     );
   return {
     buffer,
-    nomeArquivo: catalogo
+    nomeArquivo: opcoes?.nomeArquivo
+      ? opcoes.nomeArquivo
+      : catalogo
       ? nomeArquivoCatalogo(catalogo)
       : produtos.length === 1
         ? nomeArquivoProduto(produtos[0].nome, "PDF")
