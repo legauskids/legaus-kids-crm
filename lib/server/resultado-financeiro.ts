@@ -111,7 +111,7 @@ export async function getDashboardFinanceiro(periodo: PeriodoFinanceiro) {
     carregarTransacoes(periodo.inicio, periodo.fim),
     carregarTransacoes(periodo.anterior.inicio, periodo.anterior.fim),
     carregarTransacoes(inicioSerie, fimSerie),
-    prisma.transacaoBancaria.findFirst({ orderBy: { data: "desc" }, select: { data: true } }),
+    prisma.transacaoBancaria.findFirst({ where: { origem: "EXTRATO" }, orderBy: { data: "desc" }, select: { data: true } }),
     prisma.extratoBancarioImportacao.findFirst({ orderBy: { importadoEm: "desc" }, select: { importadoEm: true } }),
   ]);
 

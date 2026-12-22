@@ -4030,7 +4030,7 @@ const FERRAMENTAS: Ferramenta[] = [
         projeto?: string;
         partes?: { projeto?: string; categoria?: string; centro?: string; valorReais?: number; observacao?: string }[];
       };
-      const ultimo = await prisma.transacaoBancaria.findFirst({ orderBy: { data: "desc" }, select: { data: true } });
+      const ultimo = await prisma.transacaoBancaria.findFirst({ where: { origem: "EXTRATO" }, orderBy: { data: "desc" }, select: { data: true } });
       const extratoAte = ultimo ? dataBR(diaBrasilia(ultimo.data)) : "nenhum extrato importado";
       if (a.acao === "pendentes") {
         const busca = semAcento(a.descricao ?? "");

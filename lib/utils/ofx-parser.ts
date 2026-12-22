@@ -15,6 +15,8 @@ export type TransacaoOfx = {
 export type ExtratoOfx = {
   periodoInicio: Date | null;
   periodoFim: Date | null;
+  /** De qual conta é o extrato (BANKACCTFROM): código do banco, agência e número, como o banco escreve. */
+  conta: { bancoId: string | null; agencia: string | null; numero: string | null };
   transacoes: TransacaoOfx[];
 };
 
@@ -69,9 +71,16 @@ export function parseOfx(conteudo: string): ExtratoOfx {
   const dtStart = conteudo.match(/<DTSTART>([^\r\n<]*)/i);
   const dtEnd = conteudo.match(/<DTEND>([^\r\n<]*)/i);
 
+  const blocoConta = conteudo.match(/<BANKACCTFROM>([\s\S]*?)<\/BANKACCTFROM>/i)?.[1] ?? "";
+
   return {
     periodoInicio: dtStart ? parseDataOfx(dtStart[1]) : null,
     periodoFim: dtEnd ? parseDataOfx(dtEnd[1]) : null,
+    conta: {
+      bancoId: extrairTag(blocoConta, "BANKID") || null,
+      agencia: extrairTag(blocoConta, "BRANCHID") || null,
+      numero: extrairTag(blocoConta, "ACCTID") || null,
+    },
     transacoes,
   };
 }

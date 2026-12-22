@@ -95,7 +95,7 @@ export async function montarResumoReuniao(periodos: PeriodosReuniao): Promise<Re
       prisma.tarefa.count({ where: { status: "CONCLUIDA", updatedAt: noPeriodo, reuniaoId: { not: null } } }),
       prisma.meta.findMany({ where: { OR: [{ mes: mesMeta, ano: anoMeta }, { mes: mesProx, ano: anoProx }] } }),
       carregarTransacoes(periodoInicio, periodoFim),
-      prisma.transacaoBancaria.findFirst({ orderBy: { data: "desc" }, select: { data: true } }),
+      prisma.transacaoBancaria.findFirst({ where: { origem: "EXTRATO" }, orderBy: { data: "desc" }, select: { data: true } }),
     ]);
 
   const funilVenda = funis.find((f) => f.nome === "Funil de venda") ?? funis[0];

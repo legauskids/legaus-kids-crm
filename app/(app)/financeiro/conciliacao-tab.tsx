@@ -39,7 +39,16 @@ export type DespesaParVM = {
 
 export type CandidatoVM = { despesa: DespesaParVM; motivo: string };
 
-type LinhaBase = { id: string; dia: string; descricao: string; valorCentavos: number; tipo: "ENTRADA" | "SAIDA"; rateios: RateioVM[] };
+type LinhaBase = {
+  id: string;
+  dia: string;
+  descricao: string;
+  valorCentavos: number;
+  tipo: "ENTRADA" | "SAIDA";
+  /** Conta onde está o lançamento (Sicredi, Caixa...). */
+  contaNome: string | null;
+  rateios: RateioVM[];
+};
 
 export type LinhaPendenteVM = LinhaBase & {
   /** Despesas aguardando com o mesmo valor e data a até 3 dias, já ordenadas (ver pares-despesa.ts). */
@@ -56,6 +65,7 @@ export type ImportacaoVM = {
   nomeArquivo: string;
   importadoEm: string;
   importadoPorNome: string;
+  contaNome: string | null;
   quantidadeTransacoes: number;
   naoConciliadas: number;
 };
@@ -121,6 +131,7 @@ export function ConciliacaoTab({
   pendentes,
   resolvidos,
   resolvidosTodos,
+  contasDeBanco,
   importacoes,
   categorias,
   centrosGerais,
@@ -129,6 +140,7 @@ export function ConciliacaoTab({
   pendentes: LinhaPendenteVM[];
   resolvidos: LinhaResolvidaVM[];
   resolvidosTodos: boolean;
+  contasDeBanco: { id: string; nome: string }[];
   importacoes: ImportacaoVM[];
   categorias: CategoriaRateioVM[];
   centrosGerais: CentroGeralVM[];
@@ -154,6 +166,13 @@ export function ConciliacaoTab({
         </CardHeader>
         <CardContent className="space-y-3">
           <form action={formAction} className="flex flex-wrap items-center gap-2">
+            <select name="contaId" defaultValue={contasDeBanco[0]?.id ?? ""} className="h-8 rounded-md border bg-background px-2 text-sm" aria-label="Conta do extrato">
+              {contasDeBanco.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nome}
+                </option>
+              ))}
+            </select>
             <input
               type="file"
               name="arquivo"
@@ -169,8 +188,9 @@ export function ConciliacaoTab({
           {state.success && (
             <p className="rounded-md bg-success/10 px-3 py-2 text-xs font-medium text-success">
               {state.success.novasImportadas > 0
-                ? `${state.success.novasImportadas} lançamento(s) importado(s)`
+                ? `${state.success.novasImportadas} lançamento(s) importado(s) em ${state.success.contaNome}`
                 : "Nenhum lançamento novo: esse extrato já tinha sido importado"}
+              {state.success.manuaisConfirmadas > 0 && ` — ${state.success.manuaisConfirmadas} lançado(s) à mão apareceu(ram) no extrato e não foi(ram) duplicado(s)`}
               {state.success.duplicadasIgnoradas > 0 && ` — ${state.success.duplicadasIgnoradas} já estava(m) no sistema e não foi(ram) duplicado(s)`}.
               {state.success.paresProvaveis > 0 && ` ${state.success.paresProvaveis} saída(s) com despesa registrada pra confirmar.`}
               {state.success.entradasComSugestao > 0 && ` ${state.success.entradasComSugestao} entrada(s) com negócio sugerido.`}
@@ -186,7 +206,8 @@ export function ConciliacaoTab({
                 {importacoes.map((i) => (
                   <div key={i.id} className="flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      {i.nomeArquivo} — {new Date(i.importadoEm).toLocaleString("pt-BR")} por {i.importadoPorNome}
+                      {i.nomeArquivo}
+                      {i.contaNome && ` (${i.contaNome})`} — {new Date(i.importadoEm).toLocaleString("pt-BR")} por {i.importadoPorNome}
                     </span>
                     <span>
                       {i.quantidadeTransacoes} transação(ões){i.naoConciliadas > 0 && `, ${i.naoConciliadas} pendente(s)`}
@@ -317,7 +338,9 @@ function CardPar({ linha }: { linha: LinhaPendenteVM }) {
     <div className="rounded-xl border bg-card">
       <div className="grid gap-3 p-3 md:grid-cols-[1fr_auto_1fr] md:items-center">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">Extrato Sicredi, {diaCurto(linha.dia)}</p>
+          <p className="text-xs text-muted-foreground">
+            {linha.contaNome ?? "Extrato"}, {diaCurto(linha.dia)}
+          </p>
           <p className="truncate font-medium">{linha.descricao}</p>
           <Valor centavos={linha.valorCentavos} tipo={linha.tipo} />
         </div>
@@ -419,7 +442,10 @@ function LinhaSaida({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{linha.descricao}</p>
-          <p className="text-xs text-muted-foreground">{diaCurto(linha.dia)}</p>
+          <p className="text-xs text-muted-foreground">
+            {diaCurto(linha.dia)}
+            {linha.contaNome && ` · ${linha.contaNome}`}
+          </p>
           <ChipsRateio linha={linha} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -518,7 +544,10 @@ function LinhaEntrada({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{linha.descricao}</p>
-          <p className="text-xs text-muted-foreground">{diaCurto(linha.dia)}</p>
+          <p className="text-xs text-muted-foreground">
+            {diaCurto(linha.dia)}
+            {linha.contaNome && ` · ${linha.contaNome}`}
+          </p>
           <ChipsRateio linha={linha} />
         </div>
         <Valor centavos={linha.valorCentavos} tipo={linha.tipo} />
@@ -585,6 +614,7 @@ function LinhaResolvida({ linha, onDividir }: { linha: LinhaResolvidaVM; onDivid
       <div className="min-w-0 flex-1">
         <p className="truncate">
           <span className="font-semibold">{diaCurto(linha.dia)}</span> {linha.descricao}
+          {linha.contaNome && <span className="text-xs text-muted-foreground"> · {linha.contaNome}</span>}
         </p>
         {linha.status === "IGNORADA" ? (
           <p className="text-xs text-muted-foreground">Ignorado</p>

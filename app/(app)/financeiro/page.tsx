@@ -36,10 +36,13 @@ import { negociosDosAvisos } from "@/lib/server/push-bancario";
 import { prisma } from "@/lib/db";
 import { DashboardFinanceiroTab } from "@/app/(app)/financeiro/dashboard-financeiro-tab";
 import { CentrosCustoTab } from "@/app/(app)/financeiro/centros-custo-tab";
+import { ContasFinanceirasTab } from "@/app/(app)/financeiro/contas-financeiras-tab";
+import { listarContasComSaldo, listarContasDeBanco, listarMovimentosDaConta } from "@/lib/server/contas-financeiras";
 
 const ABAS = [
   { id: "visao-geral", label: "Visão geral", href: "/financeiro" },
   { id: "dashboard", label: "Dashboard financeiro", href: "/financeiro?aba=dashboard" },
+  { id: "contas", label: "Contas e saldos", href: "/financeiro?aba=contas" },
   { id: "despesas", label: "Despesas", href: "/financeiro?aba=despesas" },
   { id: "contas-pagar", label: "Contas a pagar", href: "/financeiro?aba=contas-pagar" },
   { id: "conciliacao", label: "Conciliação bancária", href: "/financeiro?aba=conciliacao" },
@@ -54,6 +57,7 @@ export default async function FinanceiroPage({
 }: {
   searchParams: Promise<{
     aba?: string;
+    conta?: string;
     resolvidos?: string;
     filtroDespesa?: string;
     mes?: string;
@@ -96,6 +100,7 @@ export default async function FinanceiroPage({
       </div>
 
       {abaAtual === "dashboard" && <DashboardFinanceiroTabData mes={mes} ano={ano} />}
+      {abaAtual === "contas" && <ContasFinanceirasTabData contaId={parametros.conta} />}
       {abaAtual === "despesas" && <DespesasTabData filtro={filtroDaUrl(filtroDespesa)} />}
       {abaAtual === "contas-pagar" && <ContasPagarTabData filtro={filtroContasDaUrl(parametros)} />}
       {abaAtual === "conciliacao" && <ConciliacaoTabData resolvidosTodos={resolvidos === "todos"} />}
@@ -112,6 +117,28 @@ async function DashboardFinanceiroTabData({ mes, ano }: { mes?: string; ano?: st
   const periodo = resolverPeriodoFinanceiro({ mes, ano });
   const dados = await getDashboardFinanceiro(periodo);
   return <DashboardFinanceiroTab periodo={periodo} dados={dados} />;
+}
+
+async function ContasFinanceirasTabData({ contaId }: { contaId?: string }) {
+  const [contas, negocios] = await Promise.all([
+    listarContasComSaldo(),
+    prisma.negocio.findMany({
+      select: { id: true, titulo: true, contato: { select: { nome: true } }, etapa: { select: { funil: { select: { nome: true } } } } },
+      orderBy: { updatedAt: "desc" },
+      take: 300,
+    }),
+  ]);
+  const selecionada = contas.find((c) => c.id === contaId) ?? contas.find((c) => c.ativa) ?? contas[0] ?? null;
+  const movimentos = selecionada ? await listarMovimentosDaConta(selecionada.id) : [];
+  return (
+    <ContasFinanceirasTab
+      contas={contas}
+      contaSelecionadaId={selecionada?.id ?? null}
+      movimentos={movimentos}
+      projetos={negocios.map((n) => ({ id: n.id, titulo: n.titulo, contatoNome: n.contato?.nome ?? null, funilNome: n.etapa?.funil?.nome ?? null }))}
+      hoje={diaBrasilia(new Date())}
+    />
+  );
 }
 
 async function CentrosCustoTabData() {
@@ -260,12 +287,13 @@ async function ContratosTabData() {
 
 async function ConciliacaoTabData({ resolvidosTodos }: { resolvidosTodos: boolean }) {
   const resolvidosDesde = resolvidosTodos ? null : inicioDoDiaBrasilia(somarDias(diaBrasilia(new Date()), -90));
-  const [painel, importacoes, negocios, categorias, centrosGerais] = await Promise.all([
+  const [painel, importacoes, negocios, categorias, centrosGerais, contasDeBanco] = await Promise.all([
     getPainelConciliacao(resolvidosDesde),
     listImportacoes(),
     listNegociosParaConciliacao(),
     listCentrosCusto(),
     listCentrosGerais(),
+    listarContasDeBanco(),
   ]);
   const projetos = negocios.map((n) => ({ id: n.id, titulo: n.titulo, valorCentavos: n.valorCentavos, contatoNome: n.contato?.nome ?? null }));
   // Entrada que o Marcos já disse no push do banco de qual negócio é.
@@ -291,6 +319,7 @@ async function ConciliacaoTabData({ resolvidosTodos }: { resolvidosTodos: boolea
     descricao: t.descricao,
     valorCentavos: t.valorCentavos,
     tipo: t.tipo,
+    contaNome: t.conta?.nome ?? null,
     rateios: t.rateios.map((r) => ({
       id: r.id,
       valorCentavos: r.valorCentavos,
@@ -306,6 +335,7 @@ async function ConciliacaoTabData({ resolvidosTodos }: { resolvidosTodos: boolea
   return (
     <ConciliacaoTab
       resolvidosTodos={resolvidosTodos}
+      contasDeBanco={contasDeBanco}
       categorias={categorias.map((c) => ({ id: c.id, nome: c.nome, tipo: c.tipo, centroGeralPadraoId: c.centroGeralPadraoId }))}
       centrosGerais={centrosGerais.map((g) => ({ id: g.id, nome: g.nome }))}
       projetos={projetos}
@@ -331,6 +361,7 @@ async function ConciliacaoTabData({ resolvidosTodos }: { resolvidosTodos: boolea
         nomeArquivo: i.nomeArquivo,
         importadoEm: i.importadoEm.toISOString(),
         importadoPorNome: i.importadoPor.nome,
+        contaNome: i.conta?.nome ?? null,
         quantidadeTransacoes: i.quantidadeTransacoes,
         naoConciliadas: i._count.transacoes,
       }))}

@@ -60,9 +60,11 @@ export async function atualizarStatusContratoAction(contratoId: string, status: 
 export type AcaoImportarExtratoState = {
   error?: string;
   success?: {
+    contaNome: string;
     totalNoArquivo: number;
     novasImportadas: number;
     duplicadasIgnoradas: number;
+    manuaisConfirmadas: number;
     paresProvaveis: number;
     entradasComSugestao: number;
     transferencias: number;
@@ -80,7 +82,8 @@ export async function importarExtratoAction(
   }
   try {
     const bytes = Buffer.from(await arquivo.arrayBuffer());
-    const resultado = await importarExtratoOfx({ nomeArquivo: arquivo.name, bytes, importadoPorId: user.id });
+    const contaId = String(formData.get("contaId") ?? "").trim() || null;
+    const resultado = await importarExtratoOfx({ nomeArquivo: arquivo.name, bytes, importadoPorId: user.id, contaId });
     revalidateFinanceiro();
     return { success: resultado };
   } catch (erro) {

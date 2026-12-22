@@ -8,6 +8,7 @@ import { candidatosDaLinha, negocioSugeridoParaEntrada } from "@/lib/utils/pares
 import { negociosDosAvisos } from "@/lib/server/push-bancario";
 import { pendenciasDaDespesa, validarCentro } from "@/lib/utils/despesas";
 import { contaPropriaNoExtrato } from "@/lib/utils/contas-proprias";
+import { contaParaOExtrato, paresComLancamentosManuais, JANELA_DIAS_PAR_MANUAL } from "@/lib/utils/contas-financeiras";
 
 // Conciliação do extrato (OFX do Sicredi) com despesas registradas antes e
 // com projetos/categorias. Desde 2026-10-07 NADA é conciliado sozinho: a
@@ -19,7 +20,7 @@ import { contaPropriaNoExtrato } from "@/lib/utils/contas-proprias";
 
 // Cliente de dentro de prisma.$transaction(async (tx) => ...) — vem do
 // cliente estendido de lib/db.ts, por isso não é o Prisma.TransactionClient.
-type Tx = Omit<typeof prisma, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
+export type Tx = Omit<typeof prisma, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
 
 /**
  * Importa um extrato OFX: faz o parse, pula transação cujo FITID já foi
@@ -37,8 +38,9 @@ export async function importarExtratoDaMensagem(input: { nomeArquivo: string; by
   try {
     const resultado = await importarExtratoOfx({ nomeArquivo: input.nomeArquivo, bytes: input.bytes, importadoPorId: input.usuarioId });
     return (
-      `📄 Extrato *${input.nomeArquivo}* importado: *${resultado.novasImportadas}* transação(ões) nova(s)` +
+      `📄 Extrato *${input.nomeArquivo}* importado na conta *${resultado.contaNome}*: *${resultado.novasImportadas}* transação(ões) nova(s)` +
       (resultado.duplicadasIgnoradas > 0 ? ` (${resultado.duplicadasIgnoradas} já existiam, ignoradas)` : "") +
+      (resultado.manuaisConfirmadas > 0 ? `\n✅ *${resultado.manuaisConfirmadas}* lançamento(s) feito(s) à mão apareceram no extrato e não foram duplicados` : "") +
       `.\n\n🔗 *${resultado.paresProvaveis}* saída(s) com despesa registrada pra confirmar o par` +
       `\n💰 *${resultado.entradasComSugestao}* entrada(s) com negócio sugerido` +
       (resultado.transferencias > 0 ? `\n🔁 *${resultado.transferencias}* movimentação(ões) entre contas (fora do resultado)` : "") +
@@ -49,44 +51,90 @@ export async function importarExtratoDaMensagem(input: { nomeArquivo: string; by
   }
 }
 
-export async function importarExtratoOfx(input: { nomeArquivo: string; bytes: Buffer; importadoPorId: string }) {
+/**
+ * `contaId`: a conta escolhida na tela. Sem ela (extrato mandado por
+ * mensagem), a conta sai do número da conta ou do banco do próprio OFX.
+ * Linha que já tinha sido lançada à mão na mesma conta (mesmo valor, até 3
+ * dias de diferença) não é duplicada: o lançamento manual ganha o FITID e
+ * passa a ser dessa importação, com a classificação que já tinha.
+ */
+export async function importarExtratoOfx(input: { nomeArquivo: string; bytes: Buffer; importadoPorId: string; contaId?: string | null }) {
   const conteudo = decodificarOfx(input.bytes);
   const extrato = parseOfx(conteudo);
   if (extrato.transacoes.length === 0) {
     throw new Error("Nenhuma transação encontrada nesse arquivo — confirme que é um extrato OFX válido.");
   }
 
+  const contasDeBanco = await prisma.contaFinanceira.findMany({ where: { ativa: true, tipo: "BANCO" }, orderBy: [{ ordem: "asc" }, { nome: "asc" }] });
+  const { conta, motivo } = contaParaOExtrato(contasDeBanco, extrato.conta, input.contaId);
+
   const fitIds = extrato.transacoes.map((t) => t.fitId).filter((id): id is string => Boolean(id));
   const jaImportados = fitIds.length
     ? new Set((await prisma.transacaoBancaria.findMany({ where: { fitId: { in: fitIds } }, select: { fitId: true } })).map((t) => t.fitId))
     : new Set<string>();
 
-  const transacoesNovas = extrato.transacoes.filter((t) => !t.fitId || !jaImportados.has(t.fitId));
+  const naoImportadas = extrato.transacoes.filter((t) => !t.fitId || !jaImportados.has(t.fitId));
+
+  // Lançamentos manuais da conta ainda não vistos em extrato, na janela das datas do arquivo.
+  const datas = naoImportadas.map((t) => t.data.getTime());
+  const folgaMs = (JANELA_DIAS_PAR_MANUAL + 1) * 24 * 60 * 60 * 1000;
+  const manuais = datas.length
+    ? await prisma.transacaoBancaria.findMany({
+        where: {
+          contaId: conta.id,
+          origem: "MANUAL",
+          importacaoId: null,
+          data: { gte: new Date(Math.min(...datas) - folgaMs), lte: new Date(Math.max(...datas) + folgaMs) },
+        },
+        select: { id: true, data: true, tipo: true, valorCentavos: true },
+      })
+    : [];
+  const paresManuais = paresComLancamentosManuais(
+    naoImportadas.map((t, indice) => ({ indice, data: t.data, tipo: t.tipo, valorCentavos: t.valorCentavos })),
+    manuais,
+  );
+  const transacoesNovas = naoImportadas.filter((_, indice) => !paresManuais.has(indice));
   const agora = new Date();
 
-  const importacao = await prisma.extratoBancarioImportacao.create({
-    data: {
-      nomeArquivo: input.nomeArquivo,
-      periodoInicio: extrato.periodoInicio,
-      periodoFim: extrato.periodoFim,
-      quantidadeTransacoes: transacoesNovas.length,
-      importadoPorId: input.importadoPorId,
-      transacoes: {
-        create: transacoesNovas.map((t) => ({
-          data: t.data,
-          descricao: t.descricao,
-          valorCentavos: t.valorCentavos,
-          tipo: t.tipo,
-          fitId: t.fitId,
-          ...(contaPropriaNoExtrato(t.descricao) && {
-            status: "TRANSFERENCIA" as const,
-            conciliadaPorId: input.importadoPorId,
-            conciliadaEm: agora,
-          }),
-        })),
+  const importacao = await prisma.$transaction(async (tx) => {
+    const criada = await tx.extratoBancarioImportacao.create({
+      data: {
+        nomeArquivo: input.nomeArquivo,
+        periodoInicio: extrato.periodoInicio,
+        periodoFim: extrato.periodoFim,
+        quantidadeTransacoes: transacoesNovas.length,
+        importadoPorId: input.importadoPorId,
+        contaId: conta.id,
+        transacoes: {
+          create: transacoesNovas.map((t) => ({
+            contaId: conta.id,
+            data: t.data,
+            descricao: t.descricao,
+            valorCentavos: t.valorCentavos,
+            tipo: t.tipo,
+            fitId: t.fitId,
+            ...(contaPropriaNoExtrato(t.descricao) && {
+              status: "TRANSFERENCIA" as const,
+              conciliadaPorId: input.importadoPorId,
+              conciliadaEm: agora,
+            }),
+          })),
+        },
       },
-    },
-    include: { transacoes: true },
+      include: { transacoes: true },
+    });
+    for (const [indice, manualId] of paresManuais) {
+      await tx.transacaoBancaria.update({ where: { id: manualId }, data: { fitId: naoImportadas[indice].fitId, importacaoId: criada.id } });
+    }
+    // Completa agência e número da conta com os do extrato (ajuda a achar a conta sozinho na próxima vez).
+    const completar = {
+      ...(!conta.agencia && extrato.conta.agencia ? { agencia: extrato.conta.agencia } : {}),
+      ...(!conta.numeroConta && extrato.conta.numero ? { numeroConta: extrato.conta.numero } : {}),
+    };
+    if ((motivo === "escolhida" || motivo === "banco") && Object.keys(completar).length > 0) {
+      await tx.contaFinanceira.update({ where: { id: conta.id }, data: completar });
+    }
+    return criada;
   });
 
   const [despesas, negocios] = await Promise.all([listDespesasParaPar(), listNegociosParaConciliacao()]);
@@ -109,9 +157,11 @@ export async function importarExtratoOfx(input: { nomeArquivo: string; bytes: Bu
 
   return {
     importacaoId: importacao.id,
+    contaNome: conta.nome,
     totalNoArquivo: extrato.transacoes.length,
     novasImportadas: transacoesNovas.length,
-    duplicadasIgnoradas: extrato.transacoes.length - transacoesNovas.length,
+    duplicadasIgnoradas: extrato.transacoes.length - naoImportadas.length,
+    manuaisConfirmadas: paresManuais.size,
     paresProvaveis,
     entradasComSugestao,
     transferencias,
@@ -120,7 +170,7 @@ export async function importarExtratoOfx(input: { nomeArquivo: string; bytes: Bu
 
 export function listImportacoes() {
   return prisma.extratoBancarioImportacao.findMany({
-    include: { importadoPor: true, _count: { select: { transacoes: { where: { status: "NAO_CONCILIADA" } } } } },
+    include: { importadoPor: true, conta: { select: { nome: true } }, _count: { select: { transacoes: { where: { status: "NAO_CONCILIADA" } } } } },
     orderBy: { importadoEm: "desc" },
   });
 }
@@ -155,6 +205,7 @@ export async function getPainelConciliacao(resolvidosDesde: Date | null) {
     },
     despesa: { select: SELECT_DESPESA_PAR },
     paresRejeitados: { select: { despesaId: true } },
+    conta: { select: { nome: true } },
   } satisfies Prisma.TransacaoBancariaInclude;
 
   const [pendentes, resolvidos, despesas] = await Promise.all([
@@ -286,7 +337,7 @@ export async function classificarEntrada(transacaoId: string, destino: { negocio
 }
 
 /** Solta a despesa da linha: a criada a partir do extrato some; a registrada antes volta a aguardar. */
-async function soltarDespesa(tx: Tx, transacaoId: string) {
+export async function soltarDespesa(tx: Tx, transacaoId: string) {
   const despesa = await tx.despesa.findUnique({ where: { transacaoId }, select: { id: true, origem: true } });
   if (!despesa) return;
   if (despesa.origem === "EXTRATO") {
@@ -360,7 +411,7 @@ export async function salvarRateio(transacaoId: string, linhas: LinhaRateio[], u
   });
 }
 
-async function gravarRateio(tx: Tx, transacao: { id: string; valorCentavos: number }, linhas: LinhaRateio[], usuarioId: string) {
+export async function gravarRateio(tx: Tx, transacao: { id: string; valorCentavos: number }, linhas: LinhaRateio[], usuarioId: string) {
   let restante = transacao.valorCentavos;
   const normalizadas = linhas.map((l, i) => {
     const temNegocio = Boolean(l.negocioId);

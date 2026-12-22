@@ -119,6 +119,7 @@ model User {
   notasFiscaisCriadas    NotaFiscal[]                @relation("CriadorNotaFiscal")
   extratosImportados     ExtratoBancarioImportacao[] @relation("ImportadorExtrato")
   transacoesConciliadas  TransacaoBancaria[]         @relation("ConciliadorTransacao")
+  transacoesLancadas     TransacaoBancaria[]         @relation("LancadorTransacao")
   simulacoesFinanceiras  SimulacaoFinanceira[]       @relation("CriadorSimulacao")
   reunioesCriadas        Reuniao[]                   @relation("CriadorReuniao")
   opinioesPauta          OpiniaoPauta[]
@@ -889,12 +890,12 @@ model Postagem {
 }
 
 model PostagemImagem {
-  id                 String   @id @default(cuid())
+  id                 String         @id @default(cuid())
   postagemId         String
-  postagem           Postagem @relation(fields: [postagemId], references: [id], onDelete: Cascade)
-  ordem              Int      @default(0)
+  postagem           Postagem       @relation(fields: [postagemId], references: [id], onDelete: Cascade)
+  ordem              Int            @default(0)
   imagemOriginal     Bytes
-  imagemOriginalMime String   @default("image/jpeg")
+  imagemOriginalMime String         @default("image/jpeg")
   // Correção leve de luz e cor (tratarFoto), é a que entra nas artes.
   imagemTratada      Bytes?
   largura            Int?
@@ -1031,13 +1032,13 @@ model Cotacao {
   // Mão de obra varia em quantidade de campos por tipo (Playground tem 1,
   // Kidplay tem 2 — "TL" e "Estofador") — guardado como
   // [{ label: string, valorCentavos: number }].
-  maoDeObra               Json  @default("[]")
-  markup                  Float @default(1.9)
-  adicionalCentavos       Int   @default(0)
-  instalacaoPercentual    Float @default(5)
-  freteKm                 Float @default(0)
-  fretePrecoPorKmCentavos Int   @default(500)
-  impostoCentavos         Int   @default(0)
+  maoDeObra                  Json   @default("[]")
+  markup                     Float  @default(1.9)
+  adicionalCentavos          Int    @default(0)
+  instalacaoPercentual       Float  @default(5)
+  freteKm                    Float  @default(0)
+  fretePrecoPorKmCentavos    Int    @default(500)
+  impostoCentavos            Int    @default(0)
   // Pedido de 2026-12-18. Instalação do Playground: nº de torres × este valor
   // (R$ 700 nas novas); nulo = a conta antiga, % de instalacaoPercentual.
   instalacaoPorTorreCentavos Int?
@@ -1128,17 +1129,56 @@ model NotaFiscal {
   atualizadaEm       DateTime         @updatedAt
 }
 
+// Contas da empresa (2026-12-21, pedido do Marcos): os bancos e o caixa em
+// dinheiro. Cada lançamento (do extrato ou manual) é de uma conta, e o saldo
+// é o saldo inicial mais as entradas menos as saídas. Agência, número e CNPJ
+// do titular ficam guardados para ligar a conta a um extrato automático
+// (Open Finance) no futuro.
+enum TipoContaFinanceira {
+  BANCO
+  CAIXA
+}
+
+model ContaFinanceira {
+  id                   String              @id @default(cuid())
+  nome                 String              @unique
+  tipo                 TipoContaFinanceira @default(BANCO)
+  banco                String?
+  titular              String?
+  cnpjTitular          String?
+  agencia              String?
+  numeroConta          String?
+  saldoInicialCentavos Int                 @default(0)
+  // Dia do saldo inicial: lançamento antes dele não entra no saldo.
+  saldoInicialEm       DateTime?
+  ativa                Boolean             @default(true)
+  ordem                Int                 @default(0)
+  criadaEm             DateTime            @default(now())
+
+  transacoes  TransacaoBancaria[]
+  importacoes ExtratoBancarioImportacao[]
+}
+
 model ExtratoBancarioImportacao {
-  id                   String    @id @default(cuid())
+  id                   String           @id @default(cuid())
   nomeArquivo          String
   periodoInicio        DateTime?
   periodoFim           DateTime?
   quantidadeTransacoes Int
   importadoPorId       String
-  importadoPor         User      @relation("ImportadorExtrato", fields: [importadoPorId], references: [id])
-  importadoEm          DateTime  @default(now())
+  importadoPor         User             @relation("ImportadorExtrato", fields: [importadoPorId], references: [id])
+  importadoEm          DateTime         @default(now())
+  contaId              String?
+  conta                ContaFinanceira? @relation(fields: [contaId], references: [id])
 
   transacoes TransacaoBancaria[]
+}
+
+// De onde veio o lançamento: do extrato importado ou digitado na tela (o
+// caixa em dinheiro, ou um recebimento que o extrato ainda não trouxe).
+enum OrigemTransacaoBancaria {
+  EXTRATO
+  MANUAL
 }
 
 enum TipoTransacaoBancaria {
@@ -1157,9 +1197,18 @@ enum StatusTransacaoBancaria {
 }
 
 model TransacaoBancaria {
-  id              String                    @id @default(cuid())
-  importacaoId    String
-  importacao      ExtratoBancarioImportacao @relation(fields: [importacaoId], references: [id])
+  id              String                     @id @default(cuid())
+  // Vazio no lançamento manual.
+  importacaoId    String?
+  importacao      ExtratoBancarioImportacao? @relation(fields: [importacaoId], references: [id], onDelete: Restrict)
+  contaId         String?
+  conta           ContaFinanceira?           @relation(fields: [contaId], references: [id])
+  origem          OrigemTransacaoBancaria    @default(EXTRATO)
+  lancadaPorId    String?
+  lancadaPor      User?                      @relation("LancadorTransacao", fields: [lancadaPorId], references: [id])
+  lancadaEm       DateTime?
+  // As duas pontas de uma transferência entre contas feita na tela têm o mesmo valor aqui.
+  transferenciaId String?
   data            DateTime
   descricao       String
   valorCentavos   Int
@@ -1168,12 +1217,12 @@ model TransacaoBancaria {
   // lançamento se o Marcos importar um extrato com período sobreposto ao
   // de uma importação anterior. Nem todo banco preenche de forma confiável,
   // por isso é opcional (nullable @unique permite múltiplos nulls).
-  fitId           String?                   @unique
-  status          StatusTransacaoBancaria   @default(NAO_CONCILIADA)
+  fitId           String?                    @unique
+  status          StatusTransacaoBancaria    @default(NAO_CONCILIADA)
   negocioId       String?
-  negocio         Negocio?                  @relation(fields: [negocioId], references: [id])
+  negocio         Negocio?                   @relation(fields: [negocioId], references: [id])
   conciliadaPorId String?
-  conciliadaPor   User?                     @relation("ConciliadorTransacao", fields: [conciliadaPorId], references: [id])
+  conciliadaPor   User?                      @relation("ConciliadorTransacao", fields: [conciliadaPorId], references: [id])
   conciliadaEm    DateTime?
   rateios         RateioTransacao[]
   despesa         Despesa?
@@ -1181,6 +1230,8 @@ model TransacaoBancaria {
 
   @@index([importacaoId])
   @@index([negocioId])
+  @@index([contaId, data])
+  @@index([transferenciaId])
 }
 
 enum TipoCentroCusto {
